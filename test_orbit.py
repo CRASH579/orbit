@@ -525,9 +525,57 @@ Practice for [HackerRank]({posting})
         self.assertEqual(data["counts"]["applications"], 0)
 
     def test_imports_repeat_and_correct_prior_receipts(self):
-        db = self.db
-        # Replay the historical snapshot even as new replies are appended to the live log.
-        history = jobs.TRACKER.read_text().split("## 15 December 2026 job search")[0]
+        # Exercise the same transitions in a new checkout, without private mail or links.
+        history = """## 9 December 2026 job search
+| Employer | Role | Status |
+| --- | --- | --- |
+| Google | Engineer | Unconfirmed [Posting](https://example.org/93716158804304582) |
+| Shipsy | Engineer | Not submitted [Posting](https://example.org/software) |
+| Shipsy | Platform | Not submitted [Posting](https://example.org/platform) |
+
+| Employer | Role | Evidence |
+| --- | --- | --- |
+| Novalantis | Research | Emailed [Posting](https://example.org/research) |
+| MindMap Digital | Platform | Delivery uncertain [Posting](https://example.org/mindmap) |
+| Perform Digital | Engineer | Not sent [Posting](https://example.org/perform) |
+
+### Revised drafts
+**Perform Digital application**
+**Subject** · Engineer
+Hi Perform Digital team,
+Sample message for the import test.
+Utkarsh Jain
+
+## 14 December 2026 job search
+### Previous employer replies and corrections
+- **Google.** Application receipt for requisition 93716158804304582 submitted on 9 December.
+- **Novalantis.** The recruiter replied on 10 December.
+
+### Exact sent copy
+**Novalantis · Follow-up**
+Subject · Research
+> Hi Arti,
+> Sample follow-up for the import test.
+
+### Outreach
+Codevibe publishes ₹5–8 LPA. [Range](https://example.org/codevibe)
+
+| Employer and purpose | Location | Posting or recruiting source | Status and evidence |
+| --- | --- | --- | --- |
+| Codevibe · Engineer | Remote | [Posting](https://example.org/codevibe) | Application emailed |
+| Returned · Engineer | Remote | [Posting](https://example.org/failed) | Application failed · excluded |
+"""
+        for i in range(14):
+            status = "Application emailed" if i < 9 else "Cold email sent"
+            history += f"| Team {i} · Engineer | Remote | [Posting](https://example.org/team/{i}) | {status} |\n"
+        self.check_replay(self.db, history)
+        if jobs.TRACKER.is_file():
+            # Also replay the local snapshot when available, in a separate empty database.
+            original = memory()
+            self.addCleanup(original.close)
+            self.check_replay(original, jobs.TRACKER.read_text().split("## 15 December 2026 job search")[0])
+
+    def check_replay(self, db, history):
         tracker.ingest(db,history)
         tracker.ingest(db,history)
         pipeline = jobs.pipeline(db,"2026-12-14")
