@@ -1,0 +1,11 @@
+{
+  "name": "orbit-study",
+  "private": true,
+  "description": "Local fonts, icons and a browser Python runtime for the study dashboard",
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "5.3.1",
+    "@fontsource-variable/space-grotesk": "5.3.1",
+    "@phosphor-icons/web": "2.1.2",
+    "pyodide": "0.27.7"
+  }
+}

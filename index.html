@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#090e19">
+  <meta name="description" content="Utkarsh’s AI study voyage and job applications">
+  <title>Orbit · Voyage</title>
+  <link rel="icon" href="data:,">
+  <link rel="preload" as="font" href="/assets/dm-sans.woff2" type="font/woff2" crossorigin>
+  <link rel="preload" as="font" href="/assets/space-grotesk.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/icons/style.css">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/assist.css">
+  <script type="module" src="/app.js"></script>
+  <script type="module" src="/assist.js"></script>
+</head>
+<body>
+  <a href="#main" class="skip">Skip to content</a>
+  <div id="workspace">
+  <header class="topbar">
+    <div class="shell header-inner">
+      <a class="brand" href="#voyage" aria-label="Orbit home"><i class="ph ph-planet" aria-hidden="true"></i>Orbit</a>
+      <nav aria-label="Main navigation">
+        <a href="#voyage"><i class="ph ph-compass"></i>Voyage</a>
+        <a href="#library"><i class="ph ph-books"></i>Library</a>
+        <a href="#jobs"><i class="ph ph-briefcase"></i>Jobs</a>
+      </nav>
+      <div class="player-tools">
+        <button id="ask-toggle" aria-controls="assistant" aria-expanded="false"><i class="ph ph-sparkle" aria-hidden="true"></i>Ask AI</button>
+        <div class="player" id="player"></div>
+      </div>
+    </div>
+  </header>
+  <div id="warning" class="shell warning" role="alert" hidden></div>
+  <main id="main" class="shell" tabindex="-1"><div class="loading">Loading your voyage…</div></main>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  </div>
+  <dialog id="assistant" aria-labelledby="assist-title" closedby="closerequest">
+    <header class="assist-top">
+      <h2 id="assist-title"><i class="ph ph-sparkle" aria-hidden="true"></i>AI assist</h2>
+      <button class="icon-btn" id="assist-new" title="New chat" aria-label="New chat"><i class="ph ph-note-pencil"></i></button>
+      <button class="icon-btn" id="assist-past" title="Chat history" aria-label="Chat history" aria-pressed="false"><i class="ph ph-clock-counter-clockwise"></i></button>
+      <button class="icon-btn" id="assist-close" title="Collapse chat" aria-label="Collapse chat"><i class="ph ph-arrow-line-right"></i></button>
+    </header>
+    <section id="assist-history" hidden aria-label="Chat history"></section>
+    <section id="assist-chat">
+      <div class="provider-row">
+        <select id="provider" aria-label="AI provider" disabled><option>Connecting…</option></select>
+        <span id="provider-state" class="meta" role="status"></span>
+        <button class="icon-btn" id="assist-refresh" title="Check sign-in" aria-label="Check sign-in"><i class="ph ph-arrow-clockwise"></i></button>
+      </div>
+      <div class="assist-scroll">
+        <div id="assist-login" hidden></div>
+        <div id="assist-intro"></div>
+        <div id="assist-log" role="log" aria-label="Conversation" aria-live="polite"></div>
+        <div id="assist-pending" hidden role="status"></div>
+      </div>
+      <form id="composer">
+        <p id="assist-error" role="alert" hidden></p>
+        <div id="assist-context" hidden></div>
+        <div class="compose-box">
+          <textarea id="assist-question" placeholder="Ask a question…" aria-label="Ask a question" rows="2" maxlength="4000" aria-describedby="assist-privacy"></textarea>
+          <div class="compose-tools">
+            <button type="button" id="attach-page" title="Attach the visible PDF page" hidden></button>
+            <button type="button" id="ask-video" aria-pressed="false" title="Find related YouTube videos"><i class="ph ph-youtube-logo"></i>YouTube</button>
+            <button type="submit" id="assist-send" class="primary" title="Send question" aria-label="Send question" disabled><i class="ph ph-arrow-up"></i></button>
+            <button type="button" id="assist-stop" class="icon-btn" aria-label="Stop answer" title="Stop answer" hidden><i class="ph ph-stop-circle"></i></button>
+          </div>
+        </div>
+        <p id="assist-privacy"></p>
+      </form>
+    </section>
+  </dialog>
+  <div role="status" id="toast" hidden></div>
+</body>
+</html>
