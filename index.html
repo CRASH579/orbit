@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#090e19">
+  <meta name="theme-color" content="#1e1e2e">
   <meta name="description" content="Utkarsh’s AI study voyage and job applications">
   <title>Orbit · Voyage</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="/assets/ship.png">
   <link rel="preload" as="font" href="/assets/dm-sans.woff2" type="font/woff2" crossorigin>
   <link rel="preload" as="font" href="/assets/space-grotesk.woff2" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/icons/style.css">
@@ -17,6 +17,21 @@
   <script type="module" src="/assist.js"></script>
 </head>
 <body>
+  <!-- Invert paper and ink, keeping dark code blocks and table headings legible. -->
+  <svg width="0" height="0" aria-hidden="true" class="sr-only">
+    <filter id="mocha-paper" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="5" edgeMode="duplicate"/>
+      <feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  -2 -6 -1 0 6" result="dark"/>
+      <feColorMatrix in="SourceGraphic" type="hueRotate" values="180"/>
+      <feComponentTransfer result="paper">
+        <feFuncR type="table" tableValues=".87 0"/>
+        <feFuncG type="table" tableValues=".91 0"/>
+        <feFuncB type="table" tableValues="1 0"/>
+      </feComponentTransfer>
+      <feComposite in="SourceGraphic" in2="dark" operator="in"/>
+      <feMerge><feMergeNode in="paper"/><feMergeNode/></feMerge>
+    </filter>
+  </svg>
   <a href="#main" class="skip">Skip to content</a>
   <div id="workspace">
   <header class="topbar">

@@ -6,16 +6,17 @@ Orbit keeps Utkarsh’s AI study voyage and job search on this Mac. Open [Voyage
 
 On the original Mac, run `cd ~/job` and `.venv/bin/python -B application_server.py`. Open [Orbit](http://127.0.0.1:8765/).
 
-For a new checkout, install uv, npm, Tesseract with English data and shasum. Keep the original 10,402-page PDF somewhere private. The setup command verifies the edition and links the file into this checkout without copying it. Replace the quoted path with its actual location.
+For a new checkout, install Git LFS, uv, npm, Tesseract with English data and shasum. Git LFS downloads the 10,402-page guide when you clone the private repository. Setup verifies its checksum before installing dependencies.
 
 ```sh
+git lfs install
 git clone https://github.com/CRASH579/orbit.git
 cd orbit
-./setup.sh "$HOME/job/AI_Master_Combined_Sequential_Guide.pdf"
+./setup.sh
 .venv/bin/python -B application_server.py
 ```
 
-The first launch builds a local search index if needed. The repository includes the course logic, practice, artwork, browser Python exercises, job search, mail tools and tests. It excludes the books, actual correspondence, accounts, private application files and progress. For a move to another Mac, transfer the guide, `frontier-applications.md` and the local records listed below privately with the server stopped. Without a tracker the pipeline starts from the included starter list. Restore your history before any outreach to avoid duplicate applications. A checkout never creates a schedule or sends mail by itself.
+If the PDF is a small pointer file, run `git lfs pull` in the checkout. The first launch builds a local search index if needed. When moving to another Mac, stop the server and privately transfer `frontier-applications.md` and the local records listed below. Without a tracker the pipeline starts from the included starter list. Restore your history before any outreach to avoid duplicate applications. A checkout never creates a schedule or sends mail by itself.
 
 ## Play a study day
 
@@ -26,7 +27,7 @@ The first launch builds a local search index if needed. The repository includes 
 
 The Library holds page lookup, full-text search, coverage, paper notes and saved links. Use the phase map to inspect any mission. Practice outside the current mission leaves the voyage in place. Each paper has a shared scan, analysis and reconstruction record.
 
-The source view renders the original PDF. Extracted text and OCR support search and generate some of the practice, so check the printed page when a prompt looks odd. Page 10,028 lists an unfinished Agents chapter. It remains available and flagged as a source gap. There is no invented chapter to clear.
+Orbit uses the Catppuccin Mocha palette throughout. The reader darkens pages on screen. Use **Open PDF** to see the original colors, especially for diagrams. Extracted text and OCR support search and generate some of the practice, so check the printed page when a prompt looks odd. Page 10,028 lists an unfinished Agents chapter. It remains available and flagged as a source gap. There is no invented chapter to clear.
 
 Short code challenges run in a fresh local Pyodide worker with a 30-second limit. The NumPy wheel ships in `assets/`. Run only code you trust. For larger labs, run the experiment in your own environment and save your code or measurements in the answer. Written work uses your own assessment against the rubric.
 
@@ -42,15 +43,20 @@ Ask for videos or turn on **YouTube** to search with topic keywords. With `yt-dl
 
 ## Work the queue
 
-Jobs reconciles the private tracker when opened. It links receipts, messages, revised drafts and delivery failures to the corresponding opening. Search the pipeline, then open a role for its activity, posting, follow-up date, interview prep and draft. Record web applications and replies with their date and evidence. Use [the writing and reply workflow](frontier-applications.md#application-writing-and-replies) for tailored messages.
+Jobs reconciles the private tracker when opened. **All tracked** includes applications and cold emails. Search by company, role, recipient or words from a message. Each view keeps its filters while you switch between lists. On a narrow screen, use **Back to results** to return to the list.
 
-From 15 December 2026 the daily targets are **30 applications and 15 separate cold emails** in India time. Earlier days keep the previous 10 and 5 targets. Choose a date, then open the breakdown below the two bars to see individual submissions, email threads and exclusions. Each opening counts once. Drafts, checks in progress, failed deliveries and follow-ups earn no credit. A later bounce removes credit on the original date. Gmail Sent establishes dispatch only. Check delivery notices in All Mail and Spam, including the actual failed recipient for a forwarded message.
+- [Find openings](http://127.0.0.1:8765/#jobs/openings) groups similar listings. Select a location, open the posting with **View & apply**, or **Shortlist** the role to track it. Opening a site or shortlisting a role gives no application credit.
+- In [Applications](http://127.0.0.1:8765/#jobs/applications), use **Apply on site** or **Continue application**. Use **Record outcome** to log the date and evidence. Choose **Check delivery** for an unconfirmed attempt. **Activity** holds the timeline, application answers and receipts.
+- [Cold emails](http://127.0.0.1:8765/#jobs/cold) opens the saved message alongside the list. **New cold email** saves the employer and source before opening the draft editor. Use [the writing and reply workflow](frontier-applications.md#application-writing-and-replies) for tailored messages.
+- [Next actions](http://127.0.0.1:8765/#jobs/actions) prioritizes interviews, replies, follow-ups and unresolved attempts. Use **Edit details** under **Overview** to set a follow-up date or add private notes.
+
+From 15 December 2026 the daily targets are **30 applications and 15 separate cold emails** in India time. Earlier days keep the previous 10 and 5 targets. Choose a date and open **Activity** beside the daily totals to see individual submissions, email threads and exclusions. Each opening counts once. Drafts, checks in progress, failed deliveries and follow-ups earn no credit. A later bounce removes credit on the original date. Gmail Sent establishes dispatch only. Check delivery notices in All Mail and Spam, including the actual failed recipient for a forwarded message.
 
 **Find openings** reads public employer listings from Greenhouse, Ashby, Lever and SmartRecruiters. **Refresh** reuses successful board checks for 20 minutes, rebuilding older summaries after a parser update. It fetches up to 32 missing SmartRecruiters descriptions per pass. The list groups the same employer and title, filters the individual postings and ranks Gurugram, Delhi NCR, remote India and Bengaluru first. Choose a posting age or hide employers contacted in the past 30 days. Employer names and recruiting site accounts identify recent contacts across different openings. Stretch roles are hidden initially. The tags come from listing text and can miss requirements. Read the employer’s posting before applying. Annual rupee bands convert to lakhs without rounding. A published base salary may exclude bonuses and equity. A known maximum below ₹16 LPA requires manual review before batch inclusion. Editing pay resets that decision.
 
 The interview goal tracks the first invitation per role from 15 December 2026 through 15 January 2027. The target is 5–10. First-round formats distinguish AI, live and recorded interviews. Record **Interview completed** after personally taking the round. A later invitation can bring the same role back to the queue without increasing the first-invitation count. The hiring goal runs through 15 February 2027. Recording an offer amount shows the change from ₹12 LPA. The stretch goal is ₹30 LPA or more.
 
-Use **Results by channel and résumé** to compare first contacts over the past 30 days. Both tables describe the same contacts. A direct reply, invitation or offer is a response. Acknowledgements alone do not indicate employer interest. Use repeated patterns to guide the next batch. A single invitation gives little evidence about which résumé works best.
+Open **Results** to compare first contacts over the past 30 days by channel and résumé. Both tables describe the same contacts. A direct reply, invitation or offer is a response. Acknowledgements alone do not indicate employer interest. Use repeated patterns to guide the next batch. A single invitation gives little evidence about which résumé works best.
 
 The job action on Voyage opens the role. An invitation opens **Interview prep** with the employer thread, the original application answers where available, a preparation plan and role-specific questions. Save each answer before changing questions. The next visit resumes at the first unanswered question. **Mock interview** loads a draft into Ask AI. Review it before sending. Practice is separate from the book campaign. Close preparation materials and follow the employer’s rules during the real exercise. The candidate completes all interviews and assessments personally.
 
@@ -60,7 +66,7 @@ Save a draft only after checking the posting and the published recruiting addres
 
 **Prepare in Gmail** uses the account already signed into Orca. The local file `~/.local/share/interview-dashboard/gmail.json` stores the `sender` email, the default `resume` PDF path and optional `alternates` PDF paths. Keep the file private with mode 600. Restart Orbit after changing this configuration. Choose the appropriate attachment in the preview. The AI version is the default. The backend version suits Python platform, identity and infrastructure roles. Only configured local PDFs up to 10 MB are eligible.
 
-Orbit checks the active sender, empty editor, recipient, subject, message and uploaded file. Inspect the saved draft in Gmail. If a check times out, look in Drafts and Sent before taking any action. After sending in Gmail, use **Record an outcome** in Orbit with the exact text, recipient and a direct conversation link from Sent or All Mail. A search or draft URL is insufficient. **Return unsent draft to editing** is for a verified unsent message after discarding the Gmail draft. Opening the dashboard or creating a preview never sends anything.
+Orbit checks the active sender, empty editor, recipient, subject, message and uploaded file. Inspect the saved draft in Gmail. If a check times out, look in Drafts and Sent before taking any action. After sending in Gmail, use **Record outcome** in Orbit with the exact text, recipient and a direct conversation link from Sent or All Mail. A search or draft URL is insufficient. When the Gmail sender is configured, Orbit opens evidence links with that account even if its tab number differs between browsers. **Return unsent draft to editing** is for a verified unsent message after discarding the Gmail draft. Opening the dashboard or creating a preview never sends anything.
 
 The existing Orca routine **Daily jobs and interview prep** runs at 08:30 Asia/Kolkata. Keep the Mac awake, Orca running and the right account signed in. The routine can use verified employer forms and Gmail under the user’s directions. Check the current day’s evidence first, resume pending forms, and hold ambiguous submissions or missing personal declarations. Record outcomes as they happen and reconcile the tracker before reporting. A scheduled run can fall short if employers, access or quality checks limit the pool.
 
@@ -99,6 +105,8 @@ The app imports the previous dashboard’s saved links and jobs once from the sa
 | `applications.sqlite3` | Delivery reservations and outcomes, created when sending |
 
 To regenerate the index from the original PDF with the server stopped, run `.venv/bin/python -B guide_index.py`. For curriculum changes using the same PDF, append `--reuse`. Back up progress before changing the edition or mission identifiers. Run `.venv/bin/python -B -m unittest discover -v` with the index built to check coverage, progression, private routes, reconciliation and the sender without contacting employers.
+
+With Playwright and its Chromium browser available, `node --test test_jobs.cjs` exercises the Jobs UI against a temporary local tracker. The test blocks external navigation and mail requests.
 
 ## Glossary
 
@@ -165,7 +173,7 @@ The voyage follows the physical sequence of all 10,402 pages, including referenc
 
 ### 0002 Keep the first release local
 
-Utkarsh chose a responsive local app for the study game and job pipeline. The full books, progress and private correspondence stay on his computer. A public copy of the dashboard would require a separate decision about access and data.
+Orbit runs locally. The private repository includes the study guide through Git LFS. Progress and account settings stay on the computer. Keep the repository and its history private.
 
 ### 0003 Keep outreach and application outcomes distinct
 

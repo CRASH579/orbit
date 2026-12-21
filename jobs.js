@@ -1,16 +1,8 @@
 import {
-  api, main, dialog, modal, toast, icon, targets, bindForm, dateLabel, escapeText as esc, external, errorMessage
+  api, main, dialog, modal, toast, icon, bindForm, dateLabel, escapeText as esc, external, errorMessage
 } from './ui.js';
 import {rehearse} from './assist.js';
-import {findOpenings} from './openings.js';
-
-function salary(job) {
-  if (job.max_pay && job.max_pay===job.min_pay) return `₹${job.max_pay} LPA`;
-  if (job.min_pay && job.max_pay) return `₹${job.min_pay}–${job.max_pay} LPA`;
-  if (job.max_pay) return `Up to ₹${job.max_pay} LPA`;
-  if (job.min_pay) return `From ₹${job.min_pay} LPA`;
-  return '';
-}
+import {roleHeader, matchingOpenings, openingDetail, feedStatus} from './openings.js';
 
 function payFields(job = {}) {
   return `<div class="pair">
@@ -20,24 +12,45 @@ function payFields(job = {}) {
 }
 
 function tag(stage) {
-  const style = ['Applied','Interview','Interview completed','Offer','Accepted','Replied'].includes(stage)?'positive':
-    ['On hold','Check delivery','Failed'].includes(stage)?'attention':'';
-  return `<span class="stage ${style}">${esc(stage)}</span>`;
+  return `<span class="stage${['Failed','Check delivery'].includes(stage)?' attention':''}">${esc(stage)}</span>`;
 }
 
 function payTag(job) {
   return job.payHold ? `<span class="stage attention">${job.blocked?'Below target':'Pay review'}</span>` : '';
 }
 
-function jobRow(job) {
-  return `<a href="#jobs/${job.id}" class="job-row">
-    <span class="company-cell"><span class="company-symbol">${esc(job.company.slice(0,1))}</span>
-      <span class="grow"><strong>${esc(job.company)}</strong><span class="meta">${esc(job.title)}</span></span>
-    </span>
-    <span class="place">${esc(job.location || 'Location unlisted')}<small>${salary(job)}</small>${job.purpose==='Cold email'?'<span class="compact-type"> · Cold email</span>':''}</span>
-    <span class="job-kind">${esc(job.purpose)}</span>
-    <span class="inline">${tag(job.stage)}${payTag(job)}</span>${icon('caret-right')}
-    </a>`;
+function copyLabel(item) {
+  if (item.stage==='Applied' || item.stage==='Check delivery' && !item.recipient) return 'Application answers';
+  return ['Check delivery','Failed'].includes(item.stage)?'Attempted message':'Sent message';
+}
+
+function jobRow(row, action, message, today) {
+  const cold=row.purpose==='Cold email';
+  const subject=message?.subject || row.subject;
+  const address=message?.recipient || row.recipient || row.contact;
+  const detail=action?.label || (cold && address) || row.location || 'Location unlisted';
+  const date=row.posted || row.submitted;
+  const extra=row.alternatives?.length;
+  return `<button type="button" class="job-row" aria-pressed="false">
+      <span class="line"><strong>${esc(row.company)}</strong>
+        ${date?`<time datetime="${esc(date)}">${dateLabel(date).replace(' '+today.slice(0,4),'')}</time>`:''}</span>
+      <span class="row-title">${esc(cold && subject || row.title)}</span>
+      <span class="row-foot">${row.stage?tag(row.stage):''}
+        <span class="row-place">${esc(detail)}</span>${extra?`<small>+${extra}</small>`:''}</span>
+    </button>`;
+}
+
+function emailContent(job, message) {
+  const copy=message||job;
+  const label=message?['Failed','Check delivery'].includes(job.delivery)?'Attempted message':'Sent message':'Saved draft';
+  return `<article class="mail-copy">
+    <div class="line"><span class="meta">${label}</span>
+      ${message?.link?external(message.link,'Open thread'):''}</div>
+    <h3>${esc(copy.subject)}</h3>
+    <p class="meta">To ${esc(copy.recipient||job.contact||'—')}${message?.day && message.day!==job.submitted?' · '+dateLabel(message.day):''}</p>
+    <p class="pre">${esc(copy.body)}</p>
+    ${copy.resume?`<p class="meta">${icon('paperclip')} ${esc(copy.resume)}</p>`:''}
+  </article>`;
 }
 
 function proofMarkup(receipts) {
@@ -60,45 +73,55 @@ function historyMarkup(events, writing, receipts) {
     ${item.resume?`<p class="meta">${esc([item.resume,item.example].filter(Boolean).join(' · '))}</p>`:''}
     ${item.recipient?`<p class="meta">${esc(item.recipient)}</p>`:''}
     ${item.link && !receipts.some(r=>r.reference===item.link)?external(item.link,'View evidence'):''}
-    ${item.body?`<details class="copy"><summary>${icon('envelope-open')} ${['Check delivery','Failed'].includes(item.stage)?'Attempted message':item.stage==='Applied'?'Application answers':'Sent message'}</summary>
+    ${item.body?`<details class="copy"><summary>${copyLabel(item)}</summary>
       <p><strong>${esc(item.subject)}</strong></p><p class="pre">${esc(item.body)}</p></details>`:''}
     </article>`).join('');
   const archive = writing.map(item=>`<article class="event">
     <div class="meta">${esc(item.heading)}</div>
-    <details class="copy"><summary>${icon('note-pencil')} Unsent draft</summary>
+    <details class="copy"><summary>Unsent draft</summary>
       <p><strong>${esc(item.subject)}</strong></p><p class="pre">${esc(item.body)}</p></details>
     ${item.link?external(item.link,'Contact source'):''}
     </article>`).join('');
   return proofMarkup(receipts)+timeline+archive;
 }
 
-function addJob(afterSave) {
-  const form = modal('Add opening', `<form class="stack">
+function addJob(cold,afterSave) {
+  const form = modal(cold?'New cold email':'Add opening', `<form class="stack">
     <div class="pair"><label>Company<input name="company" maxlength="160" required autofocus></label>
-      <label>Purpose<select name="purpose"><option>Application</option><option>Cold email</option></select></label></div>
+      <label>Purpose<select name="purpose"><option>Application</option><option ${cold?'selected':''}>Cold email</option></select></label></div>
     <label>Role or inquiry<input name="title" maxlength="200" required></label>
     <label>Posting or recruiting source<input name="url" type="url" maxlength="2048" placeholder="https://" required></label>
     <label>Location<input name="location" list="cities" value="Gurugram" maxlength="200" required></label>
     <datalist id="cities"><option>Gurugram</option><option>Delhi NCR</option><option>Remote, India</option><option>Bengaluru</option><option>Elsewhere in India</option></datalist>
-    ${payFields()}
-    <label>Why it fits<textarea rows="3" name="note" maxlength="4000"></textarea></label>
+    <details><summary>Pay and notes</summary><div class="stack">
+      ${payFields()}
+      <label>Why it fits<textarea rows="3" name="note" maxlength="4000"></textarea></label>
+    </div></details>
     <p role="alert" hidden></p><button class="primary">Save opening</button></form>`).querySelector('form');
+  const update=()=>{
+    const email=form.elements.purpose.value==='Cold email';
+    dialog.querySelector('h2').textContent=email?'New cold email':'Add opening';
+    form.querySelector('button').textContent=email?'Save & write email':'Save opening';
+  };
+  form.elements.purpose.onchange=update;
+  update();
   bindForm(form,async fields=>{
     const saved = await api('jobs',{action:'add',...fields});
     dialog.close();
-    await afterSave();
-    location.hash='#jobs/'+saved.id;
+    await afterSave(saved);
   });
 }
 
 function outcomeForm(job,data) {
+  const initial=job.stage==='Gmail draft'?'Emailed':['Ready to apply','Shortlisted','Form started','Drafting'].includes(job.stage)?
+    job.purpose==='Cold email'?'Emailed':'Applied':job.stage;
   const options=data.stages.filter(stage=>!['Ready to apply','Gmail draft'].includes(stage)).map(stage=>
-    `<option ${(job.stage==='Gmail draft'?'Emailed':job.stage)===stage?'selected':''}>${stage}</option>`).join('');
+    `<option ${initial===stage?'selected':''}>${stage}</option>`).join('');
   return `<form id="outcome-form" class="stack">
     <div class="pair"><label>Stage<select name="stage">${options}</select></label>
     <label>Date<input type="date" name="day" value="${data.date}" max="${data.date}" required></label></div>
     <label>Outcome or reason<textarea name="detail" rows="3" placeholder="What happened, and what needs a response?" maxlength="3000"></textarea></label>
-    <label>Receipt or thread<input name="link" type="url" placeholder="https://"></label>
+    <label>Receipt or thread link<input name="link" type="url" placeholder="https://"></label>
     <div class="pair" id="interview-fields" hidden>
       <label>Interview type<select name="format"><option value="">Unspecified</option>
         ${data.interviewFormats.map(name=>`<option>${esc(name)}</option>`).join('')}</select></label>
@@ -106,38 +129,49 @@ function outcomeForm(job,data) {
     </div>
     <label id="offer-pay" hidden>Annual offer (₹ LPA)<input name="ctc" type="number" min="0.00001" step="0.00001" value="${job.ctc ?? ''}"></label>
     <div id="sent-copy" class="stack" hidden>
-      <label>Recipient<input name="recipient" maxlength="254" value="${job.stage==='Gmail draft'?esc(job.recipient):''}"></label>
-      <label>Subject<input name="subject" maxlength="240" value="${job.stage==='Gmail draft'?esc(job.subject):''}"></label>
-      <label>Exact message sent<textarea name="body" rows="5" maxlength="10000">${job.stage==='Gmail draft'?esc(job.body):''}</textarea></label>
+      <label>Recipient<input name="recipient" maxlength="254" value="${!job.blocked?esc(job.recipient):''}"></label>
+      <label>Subject<input name="subject" maxlength="240" value="${!job.blocked?esc(job.subject):''}"></label>
+      <label>Exact message sent<textarea name="body" rows="5" maxlength="10000">${!job.blocked?esc(job.body):''}</textarea></label>
     </div>
     <p role="alert" hidden></p><button class="primary">Record update</button>
     </form>`;
 }
 
-function overview(job, data, receipts) {
-  const employerLink = external(job.url, 'Open posting', 'button');
+function overview(job, data, receipts, events) {
+  const latest=events.find(e=>e.stage===job.stage);
+  const application=events.find(e=>e.stage==='Applied' || e.stage==='Emailed');
+  const round=job.stage==='Interview' && latest;
   return `<div class="stack">
-    <div class="inline">${tag(job.stage)}${payTag(job)}${salary(job)?`<span class="muted">${salary(job)}</span>`:''}</div>
-    ${job.last_detail?`<p class="callout">${esc(job.last_detail)}</p>`:''}
-    ${proofMarkup(receipts)}
+    ${job.last_detail?`<section class="latest">
+      <div class="line"><h3>${round?interviewLabel(round):'Latest update'}</h3>${latest?.day?`<span class="meta">${dateLabel(latest.day)}</span>`:''}</div>
+      <p>${esc(round?.instruction || job.last_detail)}</p>
+      ${latest?.link && latest.link!==job.url && !receipts.some(r=>r.reference===latest.link)?external(latest.link,round?'Open invitation':'View evidence'):''}
+    </section>`:''}
     ${job.composed&&!job.blocked?`<div class="inline">
-      ${external('https://mail.google.com/mail/u/0/#search/'+encodeURIComponent('in:drafts to:'+job.recipient),'Find draft')}
-      ${external('https://mail.google.com/mail/u/0/#search/'+encodeURIComponent('in:sent to:'+job.recipient),'Check Sent')}
+      ${external('https://mail.google.com/mail/#search/'+encodeURIComponent('in:drafts to:'+job.recipient),'Find draft')}
+      ${external('https://mail.google.com/mail/#search/'+encodeURIComponent('in:sent to:'+job.recipient),'Check Sent')}
       <button id="discarded" type="button">Return unsent draft to editing</button></div>`:''}
     ${job.ctc?`<p>₹${job.ctc} LPA · ${Math.round(100*(job.ctc/data.campaign.currentPay-1))}% change from ₹${data.campaign.currentPay} LPA</p>`:''}
-    ${job.priorContact?'<p class="pay-warning">This inbox has prior outreach. Review the earlier thread before contacting the team.</p>':''}
-    ${job.note?`<p>${esc(job.note)}</p>`:''}
-    <div class="inline">${employerLink}
-    ${job.ready?`<button class="primary" id="single-preview">${icon('paper-plane-tilt')} Review &amp; send</button>`:''}</div>
-    ${job.payHold && !job.blocked?`<div class="pay-warning"><p>The published ceiling of ₹${job.max_pay} LPA falls below your ₹16 LPA target. This role is held out of batches.</p>
-      <button id="review-pay">Include despite lower pay</button></div>`:''}
-    <details class="edit-outcome"><summary>${icon('plus-circle')} Record an outcome</summary>${outcomeForm(job,data)}</details>
-    <form id="edit-role" class="stack">
-      <label>Follow up on<input type="date" name="follow_date" value="${esc(job.follow_date)}"></label>
-      <label>Private notes<textarea name="private_note" rows="3" maxlength="10000">${esc(job.private_note)}</textarea></label>
-      ${payFields(job)}
-      <p role="alert" hidden></p><button>Save details</button>
-    </form></div>`;
+    ${job.note?`<section><h3>${job.purpose==='Cold email'?'Outreach notes':'Role notes'}</h3><p class="pre">${esc(job.note)}</p></section>`:''}
+    ${job.channel||receipts.length||job.contact?`<section><h3>${esc(job.channel||'Contact')}</h3>
+      ${job.contact?`<p>${esc(job.contact)}</p>`:''}
+      ${application?.resume?`<p class="meta">${icon('paperclip')} ${esc(application.resume)}</p>`:''}
+      ${proofMarkup(receipts)}</section>`:''}
+    <section class="notes">
+      <div class="line"><h3>Notes &amp; follow-up</h3>
+      <button id="edit-notes" class="text-link">Edit details</button></div>
+      ${job.follow_date?`<p>Follow up on ${dateLabel(job.follow_date)}</p>`:''}
+      ${job.private_note?`<p class="pre">${esc(job.private_note)}</p>`:''}
+    </section></div>`;
+}
+
+function editForm(job) {
+  return `<form id="edit-role" class="stack">
+    <label>Follow up on<input type="date" name="follow_date" value="${esc(job.follow_date)}"></label>
+    <label>Private notes<textarea name="private_note" rows="4" maxlength="10000">${esc(job.private_note)}</textarea></label>
+    ${payFields(job)}
+    <p role="alert" hidden></p><button class="primary">Save details</button>
+  </form>`;
 }
 
 function draftForm(job) {
@@ -204,37 +238,44 @@ function showDigests(data) {
     if (!groups.has(group)) groups.set(group,[]);
     groups.get(group).push(item);
   }
-  modal('Interview digests', [...groups.values()].map(items=>{
+  modal('Interview guides', [...groups.values()].map(items=>{
     return `<section class="digest-group"><div class="meta">${dateLabel(items[0].day)}</div><h3>${esc(items[0].title)}</h3>
       ${digestCards(items)}</section>`;
   }).join('') || 'No interview digests recorded.', 'wide');
 }
 
-function showBoards(data) {
-  modal('Job boards', data.boards.map(item=>
+function showBoards(data,feeds) {
+  modal('Job boards', feedStatus(feeds)+'<h3 class="subhead">Board notes</h3>'+data.boards.map(item=>
     `<article class="board"><div class="line"><strong>${esc(item.board)}</strong><span class="meta">Checked ${dateLabel(item.day)}</span></div>
-      <p>${esc(item.observation)}</p></article>`).join('') || 'No board checks recorded.', 'wide');
+      <p>${esc(item.observation)}</p></article>`).join(''), 'wide');
 }
 
 function dailyEvidence(data,open) {
-  const records=data.jobs.filter(job=>job.submitted===data.selectedDay);
   const groups=new Map(['Portal','Application email','Cold email','Failed','Check delivery'].map(k=>[k,[]]));
-  for (const job of records) {
-    const group=['Failed','Check delivery'].includes(job.delivery)?job.delivery:job.channel;
-    groups.get(group).push(job);
+  const attempts=new Map();
+  for (const event of data.events) {
+    if (['Failed','Check delivery'].includes(event.stage) && !attempts.has(event.job)) attempts.set(event.job,event.day);
+  }
+  for (const job of data.jobs) {
+    const excluded=['Failed','Check delivery'].includes(job.delivery);
+    const day=job.submitted || (excluded && attempts.get(job.id));
+    if (day===data.selectedDay) groups.get(excluded?job.delivery:job.channel).push(job);
   }
   const button=main.querySelector('#daily-evidence');
-  button.hidden=!records.length;
   const excluded=groups.get('Failed').length+groups.get('Check delivery').length;
-  button.innerHTML=`<span>${groups.get('Portal').length} via portal · ${groups.get('Application email').length} by email${excluded?' · '+excluded+' excluded':''}</span> ${icon('caret-right')}`;
+  const goals=[['applications','Applications'],['cold','Cold emails']];
+  main.querySelector('#targets').innerHTML=goals.map(([key,label])=>
+    `<div class="goal-count">${label}<b>${data.counts[key]} / ${data.targets[key]}</b></div>`).join('');
+  button.innerHTML=`<span>Activity${excluded?'<small>'+excluded+' excluded</small>':''}</span>${icon('caret-right')}`;
+  button.setAttribute('aria-label',`Activity for ${dateLabel(data.selectedDay)}, ${excluded} excluded`);
   button.onclick=()=>{
     const panel=modal('Outreach · '+dateLabel(data.selectedDay),[...groups].map(([label,items])=>items.length?`
-      <details class="daily-group" ${label==='Portal'||label==='Failed'?'open':''}>
+      <details class="daily-group" ${['Portal','Failed','Check delivery'].includes(label)?'open':''}>
         <summary>${esc(label)} · ${items.length}${['Failed','Check delivery'].includes(label)?' excluded':''}</summary>
         ${items.map(job=>`<button class="queue-row" data-history="${job.id}">
           <span class="grow"><strong>${esc(job.company)}</strong><span class="meta">${esc(job.title)}</span></span>
           ${icon('caret-right')}</button>`).join('')}
-      </details>`:'').join(''),'job-dialog');
+      </details>`:'').join('') || '<p>No outreach recorded for this date.</p>','job-dialog');
     for (const role of panel.querySelectorAll('[data-history]')) role.onclick=()=>open(role.dataset.history,'Activity');
   };
 }
@@ -253,7 +294,7 @@ function progress(data) {
   return `<div class="milestones">
     <div><span class="meta">First invitations · by ${dateLabel(c.interviewBy)}</span>
       <div class="line"><h3>${c.invited.length} <span>of ${c.minimum}–${c.stretch}</span></h3>
-        <span class="dots">${Array.from({length:c.stretch},(_,i)=>`<i class="${i<c.invited.length?'earned':''} ${i===c.minimum?'stretch':''}"></i>`).join('')}</span></div>
+      </div>
         <span class="meta">${Object.entries(c.formats).filter(([mode,n])=>n || mode==='Live interview').map(([mode,n])=>
           `${n} ${esc(mode==='AI interview'?mode:mode.toLowerCase())}${n!==1 && mode!=='Unspecified'?'s':''}`).join(' · ')}</span></div>
     <div><span class="meta">Senior role · by ${dateLabel(c.hireBy)}</span>
@@ -261,7 +302,7 @@ function progress(data) {
     <div><span class="meta">Last 30 days · all channels</span>
       <h3>${total('replies')} <span>${total('replies')===1?'response':'responses'} from ${total('sent')} contacts</span></h3></div>
     </div>
-    <details class="conversions"><summary>${icon('chart-bar')} Results by channel and résumé ${icon('caret-down')}</summary>
+    <details class="conversions"><summary>Results by channel and résumé ${icon('caret-down')}</summary>
       <p class="meta">First contacts since ${dateLabel(c.since)}. Each role counts once. A reply, interview or offer counts as a response. Receipts, bounces and delivery holds are excluded from responses.</p>
       ${resultsTable('Channel',rows)}
       ${Object.keys(c.resumes).length?resultsTable('Résumé',Object.entries(c.resumes)):''}
@@ -272,122 +313,363 @@ function progress(data) {
     </details>`;
 }
 
+const views=[
+  ['openings','Find openings','Find'],
+  ['tracker','All tracked','All'],
+  ['applications','Applications','Applications'],
+  ['cold','Cold emails','Emails'],
+  ['actions','Next actions','Actions']
+];
+
+function workspace(data) {
+  return `<div class="job-hub">
+    <aside class="job-rail">
+      <h1>Job search</h1>
+      <div class="job-views" role="group" aria-label="Job views">
+        ${views.map(([key,label,short])=>`<button data-view="${key}" aria-label="${label}" ${key==='openings'?'id="find-jobs"':''}>
+          <span>${label}</span><span class="short-label">${short}</span><small></small></button>`).join('')}
+      </div>
+      <div class="job-tools">
+        <button id="digests" aria-label="Interview guides"><span>Interview guides</span><span class="short-label">Prep</span></button>
+        <button id="boards" title="Job boards" aria-label="Job boards"><span>Job boards</span><span class="short-label">Boards</span></button>
+        <button id="results" title="Results" aria-label="Results">Results</button>
+      </div>
+      <section class="job-goals" aria-label="Daily goals">
+        <div class="line"><h2>Daily goals</h2>
+          <input type="date" id="goal-date" aria-label="Daily totals date" max="${data.date}" value="${data.date}"></div>
+        <div id="targets"></div>
+        <button class="text-link" id="daily-evidence"></button>
+      </section>
+    </aside>
+    <section class="job-desk" aria-label="Jobs">
+      <div class="job-toolbar">
+        <form id="job-controls">
+          <label class="search">${icon('magnifying-glass')}<input id="job-search" type="search" placeholder="Search roles, companies or messages" aria-label="Search jobs"></label>
+          <select id="job-filter" aria-label="Job status"><option value="">All stages</option>${data.stages.map(stage=>`<option>${esc(stage)}</option>`).join('')}</select>
+          <select name="focus" aria-label="Role focus" hidden><option value="">All roles</option>
+            <option value="ai">AI &amp; ML</option><option value="senior">Senior roles</option><option value="both">Senior AI</option></select>
+          <select id="area-filter" aria-label="Location"><option value="">All locations</option><option>Gurugram</option><option>Delhi NCR</option><option>Remote</option><option>Bengaluru</option></select>
+          <button type="button" id="more-filters" aria-label="More filters" aria-expanded="false" aria-controls="feed-filters" hidden>${icon('funnel-simple')}<span>Filters</span></button>
+        </form>
+        <button id="sync-jobs" aria-label="Refresh tracker" title="Refresh tracker">${icon('arrows-clockwise')}</button>
+        <button id="add-job"></button>
+      </div>
+      <div id="feed-filters" hidden>
+        <select name="age" form="job-controls" aria-label="Posting age"><option value="">Any date</option>
+          <option value="7">Past week</option><option value="30">Past month</option><option value="90">Past 90 days</option></select>
+        <label class="check"><input name="stretch" form="job-controls" type="checkbox"> Include stretch roles</label>
+        <label class="check"><input name="fresh" form="job-controls" type="checkbox"> Hide employers contacted in the last 30 days</label>
+      </div>
+      <form id="batch-form" class="inline" hidden><label>Batch limit<input name="limit" type="number" min="1" max="50" value="${data.targets.applications}" required></label>
+        <button id="batch-preview">Preview batch</button></form>
+      <p role="alert" id="job-error" hidden></p>
+      <div class="job-split">
+        <section class="results-list" aria-label="Matching roles">
+          <div class="result-head line"><span id="job-total" role="status"></span>
+            <label><select id="job-sort" aria-label="Sort results"></select></label></div>
+          <div id="pipeline"></div>
+          <div id="job-pages"></div>
+        </section>
+        <article class="reader-pane" aria-label="Selected role" tabindex="-1">
+          <button id="back-list" class="text-link">${icon('arrow-left')} Back to results</button>
+          <div id="job-reader"></div>
+        </article>
+      </div>
+    </section>
+  </div>`;
+}
+
 export async function jobs(id, visible) {
   let [data,setup]=await Promise.all([api('jobs'),api('applications/setup')]);
   if (!visible()) return;
-  let queueOpen=false;
-  let offset=0;
-  const currentDate=data.date;
-  main.innerHTML=`<div class="page-head"><div><h1>Job search</h1>
-    <p>Senior AI &amp; software engineering · Gurugram first · Available immediately</p></div>
-    <div class="inline"><button id="boards">${icon('browsers')} Boards</button>
-      <button id="digests">${icon('notebook')} Interview prep</button>
-      <button id="add-job">${icon('plus')} Add opening</button>
-      <button class="primary" id="find-jobs">${icon('magnifying-glass')} Find openings</button></div></div>
-    <div class="jobs-summary"><section id="queue" class="panel"></section>
-      <section class="panel"><div class="panel-header"><h2>Daily goals</h2>
-      <input type="date" id="goal-date" aria-label="Daily totals date" max="${currentDate}" value="${currentDate}"></div>
-      <div class="goal-block" id="targets"></div><button class="text-link" id="daily-evidence" aria-label="View daily outreach evidence" hidden></button></section></div>
-    <section id="search-progress" class="panel" aria-label="Interview and hiring goals"></section>
-    <div class="page-head pipeline-title"><h2>Pipeline <span id="job-total" class="counter"></span></h2>
-      <form id="batch-form" class="inline"><label>Batch limit<input name="limit" type="number" min="1" max="50" value="${data.targets.applications}" required></label>
-      <button id="batch-preview">Preview batch</button></form></div>
-    <div class="toolbar">
-      <label class="search">${icon('magnifying-glass')}<input id="job-search" type="search" placeholder="Search roles, companies or sent messages" aria-label="Search jobs"></label>
-      <select id="job-filter" aria-label="Job status"><option value="">All stages</option>${data.stages.map(stage=>`<option>${stage}</option>`).join('')}</select>
-      <select id="purpose-filter" aria-label="Outreach type"><option value="">All activity</option><option>Application</option><option>Cold email</option></select>
-      <select id="area-filter" aria-label="Location"><option value="">All locations</option><option>Gurugram</option><option>Delhi NCR</option><option>Remote</option><option>Bengaluru</option></select>
-    </div>
-    <div class="panel" id="pipeline"></div><div class="pager" id="job-pages"></div>`;
-  const search=main.querySelector('#job-search');
-  const stage=main.querySelector('#job-filter');
-  const purpose=main.querySelector('#purpose-filter');
-  const area=main.querySelector('#area-filter');
-  const date=main.querySelector('#goal-date');
-  const batch=main.querySelector('#batch-form');
-  const previewButton=batch.querySelector('#batch-preview');
-  let ready=[];
+  main.innerHTML=workspace(data);
+  const hub=main.querySelector('.job-hub');
+  const $=selector=>hub.querySelector(selector);
+  const controls=$('#job-controls');
+  const filters=controls.elements;
+  const search=$('#job-search');
+  const stage=$('#job-filter');
+  const area=$('#area-filter');
+  const sort=$('#job-sort');
+  const date=$('#goal-date');
+  const batch=$('#batch-form');
+  const previewButton=$('#batch-preview');
+  const reader=$('#job-reader');
+  const pane=$('.reader-pane');
+  const list=$('#pipeline');
+  const pager=$('#job-pages');
+  const sync=$('#sync-jobs');
+  const error=$('#job-error');
+  const size=20;
+  let view, feed, loadingFeed=false, matches=[], ready=[], offset=0, active, section;
+  let actions, messages;
+  const browsing=()=>view==='openings';
+  const key=row=>row.id || row.posting;
+  const filterState=new Map();
+
+  function useGmailAccount(container) {
+    if (!setup.gmail?.sender) return;
+    // Account numbers vary across browsers. Keep the saved evidence unchanged.
+    for (const link of container.querySelectorAll('a[href^="https://mail.google.com/mail/"]')) {
+      if (!link.hash || link.search || !/^\/mail\/(?:u\/\d+\/)?$/.test(link.pathname)) continue;
+      link.pathname='/mail/';
+      link.search=new URLSearchParams({authuser:setup.gmail.sender});
+    }
+  }
+
+  function indexJobs() {
+    const counts={tracker:data.jobs.length,applications:0,cold:0,actions:0};
+    const due=data.actions.filter(action=>action.priority<9);
+    actions=new Map((due.length?due:data.actions).map(item=>[item.job,item]));
+    counts.actions=actions.size;
+    messages=new Map();
+    for (const item of data.events) {
+      if (item.body && item.recipient && !messages.has(item.job)) messages.set(item.job,item);
+    }
+    for (const row of data.jobs) counts[row.purpose==='Cold email'?'cold':'applications']++;
+    for (const button of hub.querySelectorAll('[data-view]')) {
+      button.querySelector('small').textContent=counts[button.dataset.view]??'';
+    }
+    dailyEvidence(data,openTracked);
+  }
 
   function updatePreview() {
     const count=batch.elements.limit.validity.valid ? Math.min(ready.length,batch.elements.limit.valueAsNumber) : 0;
     previewButton.textContent=`Preview batch (${count})`;
     previewButton.disabled=!count;
+    batch.hidden=!ready.length;
   }
 
-  function renderRows() {
-    const term=search.value.trim().toLowerCase();
-    const inMessages=new Set(data.events.filter(item=>term && [item.subject,item.body,item.recipient,item.detail].join(' ').toLowerCase().includes(term)).map(item=>item.job));
-    for (const item of data.writing) if (term && [item.heading,item.subject,item.body].join(' ').toLowerCase().includes(term)) inMessages.add(item.job);
+  function filterJobs() {
+    const words=search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
     const locations=[null,/gurugram|gurgaon/i,/delhi|noida|ncr|faridabad|ghaziabad/i,/remote/i,/bengaluru|bangalore/i];
-    const matches=data.jobs.filter(job=>(!stage.value || job.stage===stage.value) && (!purpose.value || job.purpose===purpose.value)
-      && (!area.selectedIndex || locations[area.selectedIndex].test(job.location))
-      && (inMessages.has(job.id) || [job.company,job.title,job.location,job.note,job.private_note,job.url,job.practice,job.body].join(' ').toLowerCase().includes(term)));
+    const areaMatch=row=>!area.selectedIndex || locations[area.selectedIndex].test(row.location);
+    if (browsing()) {
+      matches=feed?matchingOpenings(feed,row=>{
+        if (!areaMatch(row)) return false;
+        const text=[row.company,row.title,row.location,row.summary,row.requirement].join(' ').toLowerCase();
+        return words.every(word=>text.includes(word));
+      },filters,sort.value):[];
+    } else {
+      const history=new Map();
+      if (words.length) for (const item of [...data.events,...data.writing]) {
+        history.set(item.job,[history.get(item.job),item.heading,item.subject,item.body,item.recipient,item.detail,item.resume].join(' '));
+      }
+      matches=data.jobs.filter(row=>{
+        if (view==='actions' && !actions.has(row.id) || view==='cold' && row.purpose!=='Cold email' ||
+            view==='applications' && row.purpose!=='Application' || stage.value && row.stage!==stage.value || !areaMatch(row)) return false;
+        if (!words.length) return true;
+        const text=[row.company,row.title,row.location,row.note,row.private_note,row.url,row.practice,row.recipient,
+          row.subject,row.body,row.contact,row.stage,row.channel,actions.get(row.id)?.label,history.get(row.id)].join(' ').toLowerCase();
+        return words.every(word=>text.includes(word));
+      });
+      if (sort.value==='priority') {
+        const rank=row=>Math.min(actions.get(row.id)?.priority??10,view==='actions'?10:2);
+        matches.sort((a,b)=>rank(a)-rank(b));
+      }
+      if (sort.value==='recent') matches.sort((a,b)=>b.updated.localeCompare(a.updated));
+      if (sort.value==='submitted') matches.sort((a,b)=>b.submitted.localeCompare(a.submitted)||b.updated.localeCompare(a.updated));
+      if (sort.value==='follow') matches.sort((a,b)=>(a.follow_date||'9999-12-31').localeCompare(b.follow_date||'9999-12-31'));
+    }
+    if (sort.value==='company') matches.sort((a,b)=>a.company.localeCompare(b.company));
     const left={...data.available}, seen=new Set();
     ready=matches.filter(job=>{
       if (!job.ready) return false;
-      const key=job.purpose==='Cold email'?'cold':'applications';
+      const channel=job.purpose==='Cold email'?'cold':'applications';
       const address=job.recipient.toLowerCase();
-      if (!left[key] || seen.has(address) || seen.has(job.posting)) return false;
-      left[key]--;
+      if (!left[channel] || seen.has(address) || seen.has(job.posting)) return false;
+      left[channel]--;
       seen.add(address);
       seen.add(job.posting);
       return true;
     });
     updatePreview();
-    main.querySelector('#job-total').textContent=matches.length;
-    if (offset >= matches.length) offset=0;
-    main.querySelector('#pipeline').innerHTML=matches.slice(offset,offset+20).map(jobRow).join('') ||
-      '<p class="empty">No roles match these filters.</p>';
-    const pager=main.querySelector('#job-pages');
-    pager.innerHTML=matches.length>20 ? `<button ${offset?'':'disabled'} id="prev-jobs">Previous</button>
-      <span>${offset+1}–${Math.min(offset+20,matches.length)} of ${matches.length}</span>
-      <button id="next-jobs" ${offset+20>=matches.length?'disabled':''}>Next</button>`:'';
-    for (const button of pager.querySelectorAll('button')) button.onclick=()=>{
-      offset+=button.id==='prev-jobs'?-20:20;
-      renderRows();
-      main.querySelector('.pipeline-title').scrollIntoView();
-    };
   }
 
-  function renderQueue() {
-    const list=data.actions.filter(item=>item.priority<9);
-    const visibleItems=list.length?list:data.actions;
-    main.querySelector('#queue').innerHTML=`<div class="panel-header"><h2>Next actions</h2>
-      ${visibleItems.length>3?`<button class="text-link" id="queue-toggle">${queueOpen?'Show fewer':'See all '+visibleItems.length}</button>`:''}</div>
-      <div class="queue-list ${queueOpen?'expanded':''}">${visibleItems.slice(0,queueOpen?visibleItems.length:3).map(item=>{
-        const job=data.jobs.find(row=>row.id===item.job);
-        return `<a class="queue-row" href="#jobs/${job.id}">
-          <span class="attention-icon">${icon(item.priority<3?'chat-circle':'clock-countdown')}</span>
-          <span class="grow"><strong>${esc(job.company)}</strong><span class="meta">${esc(item.label)} · ${esc(job.title)}</span></span>
-          ${icon('caret-right')}</a>`;
-      }).join('') || '<p class="empty">No actions due.</p>'}</div>`;
-    const toggle=main.querySelector('#queue-toggle');
-    if (toggle) toggle.onclick=()=>{queueOpen=!queueOpen;renderQueue();};
+  function listHash() {
+    return view==='tracker'?'#jobs':'#jobs/'+view;
   }
 
-  function draw() {
-    main.querySelector('#targets').innerHTML=targets(data.counts,data.targets);
-    dailyEvidence(data,detail);
-    main.querySelector('#search-progress').innerHTML=progress(data);
-    renderQueue();
-    renderRows();
+  function backToList() {
+    hub.classList.remove('reading-role');
+    history.replaceState(null,'',listHash());
+    const row=list.querySelector('[aria-pressed=true]');
+    row?.focus({preventScroll:true});
+    row?.scrollIntoView({block:'nearest'});
   }
 
-  async function refresh() {
-    const selected=date.value||currentDate;
-    const next=await api('jobs?day='+selected);
-    if ((date.value||currentDate)!==selected) return;
+  function select(row,tab,explicit=false) {
+    active=key(row);
+    for (const [i,button] of list.querySelectorAll('.job-row').entries()) {
+      button.setAttribute('aria-pressed',String(key(matches[offset+i])===active));
+    }
+    if (browsing()) reader.innerHTML=openingDetail(row);
+    else detail(row,tab);
+    pane.scrollTop=0;
+    if (explicit) {
+      hub.classList.add('reading-role');
+      if (row.id) history.replaceState(null,'','#jobs/'+row.id);
+      if ($('#back-list').offsetWidth) pane.focus({preventScroll:true});
+    }
+  }
+
+  function renderRows(pick,tab) {
+    if (browsing() && !feed) {
+      active=pick;
+      $('#job-total').textContent='Loading openings…';
+      pager.hidden=true;
+      list.replaceChildren();
+      reader.replaceChildren();
+      return;
+    }
+    const total=matches.length;
+    const unit=browsing()?'opening':view==='cold'?'email':view==='actions'?'action':'role';
+    $('#job-total').textContent=`${total} ${unit}${total===1?'':'s'}`;
+    const found=pick?matches.findIndex(row=>key(row)===pick):-1;
+    if (found>=0) offset=Math.floor(found/size)*size;
+    if (offset>=total) offset=0;
+    const shown=matches.slice(offset,offset+size);
+    list.innerHTML=shown.map(row=>jobRow(row,view==='actions' && actions.get(row.id),messages.get(row.id),data.date)).join('');
+    if (found<0) {
+      list.scrollTop=0;
+      hub.classList.remove('reading-role');
+      history.replaceState(null,'',listHash());
+    }
+    pager.innerHTML=`<button class="icon-btn" aria-label="Previous page" id="prev-jobs" ${offset?'':'disabled'}>${icon('caret-left')}</button>
+      <span>${offset+1}–${offset+shown.length} of ${total}</span>
+      <button class="icon-btn" aria-label="Next page" id="next-jobs" ${offset+size>=total?'disabled':''}>${icon('caret-right')}</button>`;
+    pager.hidden=total<=size;
+    if (!shown.length) {
+      active=null;
+      list.innerHTML=`<div class="empty">No matching ${unit}s.<br><button id="clear-jobs" class="text-link">Clear filters</button></div>`;
+      reader.innerHTML='';
+      return;
+    }
+    const row=found>=0?matches[found]:shown[0];
+    select(row,found>=0?tab:undefined);
+    if (found>=0) list.querySelector('[aria-pressed=true]').scrollIntoView({block:'nearest'});
+  }
+
+  function redraw(pick,tab) {
+    filterJobs();
+    renderRows(pick,tab);
+  }
+
+  function openTracked(jobId,tab) {
+    if (dialog.open) dialog.close();
+    const job=data.jobs.find(job=>job.id===jobId);
+    if (!job) return toast('This role could not be found.');
+    if (!browsing() && matches.some(job=>job.id===jobId)) {
+      renderRows(jobId,tab);
+    } else {
+      changeView(job.purpose==='Cold email'?'cold':'applications',jobId,tab);
+    }
+    hub.classList.add('reading-role');
+    history.replaceState(null,'','#jobs/'+jobId);
+  }
+
+  function changeView(next,pick,tab) {
+    if (view) filterState.set(view,{term:search.value,area:area.value,stage:stage.value,sort:sort.value,offset,active,section});
+    view=next;
+    const saved=pick?null:filterState.get(next);
+    const find=browsing();
+    const cold=view==='cold';
+    for (const button of hub.querySelectorAll('[data-view]')) button.setAttribute('aria-pressed',String(button.dataset.view===view));
+    search.placeholder=find?'Search jobs or skills':cold?'Search emails':'Search jobs or emails';
+    search.value=saved?.term||'';
+    area.value=saved?.area||'';
+    stage.value=saved?.stage||'';
+    stage.hidden=find;
+    filters.focus.hidden=!find;
+    $('#more-filters').hidden=!find;
+    $('#feed-filters').hidden=!find || $('#more-filters').getAttribute('aria-expanded')!=='true';
+    const label=cold?'New cold email':'Add opening';
+    $('#add-job').setAttribute('aria-label',label);
+    $('#add-job').innerHTML=icon('plus')+'<span>'+label+'</span><span class="short-label">'+(cold?'New email':'Add')+'</span>';
+    sync.title=find?'Refresh openings':'Refresh tracker';
+    sync.setAttribute('aria-label',sync.title);
+    sync.disabled=find && loadingFeed;
+    const order=find?{rank:'Best match',new:'Newest first'}:
+      {priority:'Priority',recent:'Last updated',submitted:'Last submitted',follow:'Follow-up date',location:'Location'};
+    sort.innerHTML=Object.entries({...order,company:'Company'}).map(([value,label])=>`<option value="${value}">${label}</option>`).join('');
+    if (saved) sort.value=saved.sort;
+    else if (cold) sort.value='submitted';
+    offset=saved?.offset||0;
+    error.hidden=true;
+    hub.classList.remove('reading-role');
+    history.replaceState(null,'',listHash());
+    redraw(pick||saved?.active,tab||saved?.section);
+    if (find && !loadingFeed && (!feed || feed.feeds.some(f=>!f.available))) loadFeed(false);
+  }
+
+  async function loadFeed(scan) {
+    loadingFeed=sync.disabled=true;
+    error.hidden=true;
+    try {
+      let next=await api('openings',scan?{action:'refresh'}:undefined);
+      if (!scan && !next.feeds.length && visible() && browsing()) next=await api('openings',{action:'refresh'});
+      if (!visible()) return;
+      feed=next;
+      if (browsing()) redraw(active);
+      const live=feed.feeds.filter(f=>f.available).length;
+      const status=`${live} of ${feed.feeds.length} boards reached.`;
+      if (browsing() && live<feed.feeds.length) {
+        error.textContent=status+' Refresh openings to retry unavailable boards.';
+        error.hidden=false;
+      } else if (scan) toast(status);
+    } catch(e) {
+      if (!visible() || !browsing()) return;
+      errorMessage(e,error);
+      if (!feed) $('#job-total').textContent='Refresh to retry.';
+    } finally {
+      loadingFeed=false;
+      if (browsing()) sync.disabled=false;
+    }
+  }
+
+  async function refresh(jobId,tab) {
+    const selected=date.value||data.date;
+    const next=await api(selected===data.date?'jobs':'jobs?day='+selected);
+    if (!visible() || (date.value||data.date)!==selected) return;
     data=next;
-    if (visible()) draw();
+    date.max=data.date;
+    date.value=data.selectedDay;
+    indexJobs();
+    if (jobId || !browsing()) feed=null;
+    if (jobId) {
+      if (!browsing()) filterJobs();
+      return openTracked(jobId,tab);
+    }
+    redraw(active,section);
   }
 
-  function preview(selected,limit,returnTo) {
-    const drafts=selected.slice(0,limit).map(({id,version,url,recipient,subject,body})=>({id,version,url,recipient,subject,body,verified:true}));
+  function record(job,save) {
+    const panel=modal('Record outcome',`<p>${esc(job.company)} · ${esc(job.title)}</p>${outcomeForm(job,data)}`,'job-dialog');
+    const outcome=panel.querySelector('#outcome-form');
+    const select=outcome.elements.stage;
+    select.onchange=()=>{
+      outcome.querySelector('#interview-fields').hidden=select.value!=='Interview';
+      outcome.elements.minutes.disabled=select.value!=='Interview';
+      outcome.querySelector('#sent-copy').hidden=!['Emailed','Followed up'].includes(select.value);
+      outcome.querySelector('#offer-pay').hidden=!['Offer','Accepted'].includes(select.value);
+    };
+    select.onchange();
+    bindForm(outcome,fields=>{
+      if (fields.stage==='Emailed' && job.body && !fields.detail.trim() && !fields.link.trim()) {
+        throw new Error('Add the Sent link or describe how you confirmed the send.');
+      }
+      return save('stage',fields,'Outcome recorded.','Activity');
+    });
+  }
+
+  function preview(selected,limit) {
+    const chosen=selected.slice(0,limit);
+    const drafts=chosen.map(({id,version,url,recipient,subject,body})=>({id,version,url,recipient,subject,body,verified:true}));
     const panel=modal(drafts.length===1?'Review email':'Review batch',`<div class="stack">
       <p class="callout">${setup.gmail ? `Gmail · ${esc(setup.gmail.sender)}<br>Review the attachment and send in Orca, then record the Sent link. Drafts don’t count toward daily goals.` :
       setup.ready ? `From ${esc(setup.sender)} · ${esc(setup.resume)}` :
       'To send here, configure the mail account and résumé on this Mac. Your draft is saved.'}</p>
-        ${selected.slice(0,limit).map((job,i)=>`<article class="event">
+        ${chosen.map((job,i)=>`<article class="event">
         <strong>${esc(job.company)} · ${esc(job.title)}</strong>
         <p>To ${esc(job.recipient)}</p><p>${esc(job.subject)}</p><p class="pre">${esc(job.body)}</p>
         ${setup.gmail?`<label class="resume-select">Gmail attachment<select name="resume">${(setup.gmail.choices||[setup.gmail.resume]).map(name=>
@@ -396,93 +678,120 @@ export async function jobs(id, visible) {
       <p role="alert" hidden></p><div class="inline"><button id="back-preview">Back</button>
       <button id="confirm-send" class="primary" ${setup.ready?'':'hidden disabled'}>Send ${drafts.length} ${drafts.length===1?'email':'emails'}${setup.gmail?' via '+esc(setup.sender)+' · '+esc(setup.resume):''}</button></div>
       </div>`,'wide');
-    panel.querySelector('#back-preview').onclick=()=>returnTo?detail(returnTo):dialog.close();
+    panel.querySelector('#back-preview').onclick=()=>dialog.close();
+    const lock=()=>{
+      for (const el of panel.querySelectorAll('button,select')) el.disabled=true;
+      dialog.oncancel=e=>e.preventDefault();
+    };
     for (const button of panel.querySelectorAll('[data-gmail]')) button.onclick=async()=>{
       const draft=drafts[Number(button.dataset.gmail)];
       const resume=button.closest('article').querySelector('select').value;
-      const controls=Array.from(panel.querySelectorAll('button:enabled,select:enabled'));
-      for(const el of controls) el.disabled=true;
+      lock();
       button.textContent='Preparing in Orca…';
-      dialog.oncancel=e=>e.preventDefault();
+      let message='Gmail draft ready in Orca.';
       try {
         await api('applications/gmail',{drafts:[draft],resume});
-        await refresh();
-        if (visible()) detail(draft.id);
-        toast('Gmail draft ready in Orca.');
-      } catch(e) {
-        await refresh();
-        if (visible()) detail(draft.id);
-        toast(e.message);
-      } finally { dialog.oncancel=null; }
+      } catch(e) {message=e.message;}
+      dialog.oncancel=null;
+      dialog.close();
+      try {await refresh(draft.id);}
+      catch {message+=' Refresh the tracker and check Gmail before retrying.';}
+      toast(message);
     };
-    panel.querySelector('#confirm-send').onclick=async event=>{
-      const button=event.currentTarget;
-      button.disabled=true;
-      panel.querySelector('#back-preview').disabled=true;
-      const close=panel.querySelector('[data-close]');
-      close.disabled=true;
-      dialog.oncancel=evt=>evt.preventDefault();
+    panel.querySelector('#confirm-send').onclick=async()=>{
+      lock();
       try {
         const result=await api('applications/send',{drafts,limit});
-        await refresh();
         const sent=result.results.filter(row=>row.status==='sent' && !row.previous).length;
         const held=result.results.filter(row=>row.status==='uncertain' || row.previous).length;
         dialog.close();
         toast(`${sent} accepted by mail server. ${held} to verify. ${drafts.length-sent-held} rejected.`);
+        await refresh().catch(e=>errorMessage(e,error));
       } catch(failure) {
         errorMessage(failure,panel.querySelector('[role=alert]'));
-        button.disabled=false;
         panel.querySelector('#back-preview').disabled=false;
-        close.disabled=false;
+        panel.querySelector('[data-close]').disabled=false;
       } finally {dialog.oncancel=null;}
     };
   }
 
-  function detail(jobId,section,selected) {
-    const job=data.jobs.find(item=>item.id===jobId);
-    if (!job) {toast('This role could not be found.');return;}
-    section ||= job.stage==='Interview'?'Interview prep':'Overview';
+  function detail(job,tab) {
+    const jobId=job.id;
+    const cold=job.purpose==='Cold email';
+    const interview=job.stage==='Interview';
     const events=data.events.filter(row=>row.job===jobId);
     const receipts=data.receipts.filter(r=>r.job===jobId);
-    const tabs=['Overview','Activity','Interview prep'];
-    if (!job.blocked && !job.composed && !['On hold','Closed'].includes(job.stage)) tabs.push('Draft');
-    else if (job.body) tabs.push('Saved draft');
-    const content=section==='Overview'?overview(job,data,receipts):section==='Activity'?historyMarkup(events,data.writing.filter(row=>row.job===jobId),receipts):
-      section==='Interview prep'?practice(job,data,selected):section==='Draft'?draftForm(job):
-      `<p>${esc(job.subject)}</p><p class="pre">${esc(job.body)}</p>`;
-    const panel=modal(job.company,`<h3>${esc(job.title)}</h3>
-      <p class="meta">${esc(job.purpose)} · ${esc(job.location || 'Location unlisted')}</p>
-      <div class="tabs">${tabs.map(tab=>`<button data-section="${esc(tab)}" aria-pressed="${tab===section}">${tab}</button>`).join('')}</div>
-      <div class="job-detail">${content}</div>`,'job-dialog');
-    for (const button of panel.querySelectorAll('[data-section]')) button.onclick=()=>detail(jobId,button.dataset.section);
-    const save=async (action,fields,message,next='Overview',question)=>{
+    const message=messages.get(jobId);
+    const canDraft=!job.blocked && !job.composed && !['On hold','Closed'].includes(job.stage);
+    const canApply=!cold && canDraft && !job.payHold;
+    const atLimit=job.ready && !data.available[cold?'cold':'applications'];
+    const tabs=['Overview'];
+    if (message || job.subject || job.body) tabs.push(message?'Message':'Draft');
+    tabs.push('Activity');
+    section=tabs.includes(tab)?tab:cold && tabs.length>2?tabs[1]:'Overview';
+    const content=section==='Overview'?overview(job,data,receipts,events):
+      section==='Activity'?historyMarkup(events,data.writing.filter(row=>row.job===jobId),receipts):emailContent(job,message);
+    const primary=interview?`<button class="primary" data-prep>Interview prep</button>`:
+      job.ready?`<button class="primary" id="single-preview" ${atLimit?'disabled':''}>Review &amp; send</button>`:
+      canApply?external(job.url,job.stage==='Form started'?'Continue application':'Apply on site','primary'):'';
+    const draft=canDraft?`<button id="draft-email" class="${cold&&!primary?'primary':''}">${job.subject||job.body?'Edit draft':'Write email'}</button>`:'';
+    const buttons=`${primary}${draft}
+      <button id="record" class="${!primary&&!draft?'primary':''}">Record outcome</button>
+      ${!canApply || job.ready?external(job.url,cold?'Source':'Open posting'):''}`;
+    reader.innerHTML=`${roleHeader(job,tag(job.stage)+payTag(job),buttons)}
+      <div class="tabs" role="group" aria-label="Role details">
+        ${tabs.map(name=>`<button data-section="${name}" aria-pressed="${name===section}">${name}</button>`).join('')}
+        ${!interview?'<button data-prep>Interview prep</button>':''}
+      </div>
+      <div class="job-detail">
+        ${atLimit?'<p class="pay-warning">Today’s limit is covered by sends or pending Gmail drafts.</p>':''}
+        ${job.priorContact && !job.blocked?'<p class="pay-warning">This inbox has prior outreach. Review the earlier thread before contacting the team.</p>':''}
+        ${job.payHold && !job.blocked?`<div class="pay-warning"><p>The published ceiling of ₹${job.max_pay} LPA falls below your ₹16 LPA target. This role is held out of batches.</p>
+          <button id="review-pay">Include despite lower pay</button></div>`:''}
+        ${section==='Message' && ['Check delivery','Failed'].includes(job.delivery)?`<p class="pay-warning">${esc(events.find(e=>e.stage===job.delivery)?.detail || job.delivery)}</p>`:''}
+        ${content}
+      </div>`;
+    useGmailAccount(reader);
+    const save=async (action,fields,message,next='Overview')=>{
       await api('jobs',{action,id:jobId,version:job.version,...fields});
-      await refresh();
-      if (visible()) detail(jobId,next,question);
+      await refresh(jobId,next);
       toast(message);
     };
-    const edit=panel.querySelector('#edit-role');
-    const release=panel.querySelector('#discarded');
+    for (const button of reader.querySelectorAll('[data-section]')) button.onclick=()=>{
+      detail(job,button.dataset.section);
+      reader.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+    };
+    $('[data-prep]').onclick=()=>prepare(job);
+    $('#record').onclick=()=>record(job,save);
+    const edit=$('#edit-notes');
+    if (edit) edit.onclick=()=>{
+      const form=modal('Edit details · '+job.company,editForm(job)).querySelector('form');
+      bindForm(form,fields=>save('edit',{...fields,practice:job.practice},'Details saved.'));
+    };
+    const release=$('#discarded');
     if (release) release.onclick=async()=>{
       if (!confirm('Have you checked Gmail Sent, confirmed nothing was sent and discarded any Gmail draft for this role?')) return;
       try {await save('release',{discarded:true},'Draft returned to Orbit.','Draft');}
       catch(e){toast(e.message);}
     };
-    if (edit) {
-      bindForm(edit,fields=>save('edit',{...fields,practice:job.practice},'Details saved.'));
-      const outcome=panel.querySelector('#outcome-form');
-      const select=outcome.elements.stage;
-      select.onchange=()=>{
-        outcome.querySelector('#interview-fields').hidden=select.value!=='Interview';
-        outcome.elements.minutes.disabled=select.value!=='Interview';
-        outcome.querySelector('#sent-copy').hidden=!['Emailed','Followed up'].includes(select.value);
-        outcome.querySelector('#offer-pay').hidden=!['Offer','Accepted'].includes(select.value);
-      };
-      select.onchange();
-      bindForm(outcome,fields=>save('stage',fields,'Outcome recorded.','Activity'));
-    }
+    const pay=$('#review-pay');
+    if (pay) pay.onclick=()=>save('pay',{},'Salary reviewed.').catch(e=>errorMessage(e,error));
+    if (job.ready) $('#single-preview').onclick=()=>preview([job],1);
+    if (canDraft) $('#draft-email').onclick=()=>{
+      const form=modal((cold?'Cold email':'Application email')+' · '+job.company,
+        `<div class="line draft-source"><strong>${esc(job.title)}</strong>${external(job.url,'Source')}</div>${draftForm(job)}`,'job-dialog').querySelector('form');
+      const verified=form.elements.verified;
+      form.oninput=e=>{if(e.target!==verified) verified.checked=false;};
+      bindForm(form,fields=>save('draft',{...fields,verified:!!fields.verified},'Draft saved.','Draft'));
+    };
+  }
+
+  function prepare(job,selected) {
+    const panel=modal('Interview prep · '+job.company,`<h3>${esc(job.title)}</h3>${practice(job,data,selected)}`,'job-dialog');
+    useGmailAccount(panel);
+
     const prep=panel.querySelector('#prep');
-    if (prep?.elements.question) {
+    if (prep.elements.question) {
       const field=prep.elements.question;
       const initial=field.value;
       function change(next) {
@@ -491,13 +800,13 @@ export async function jobs(id, visible) {
           toast('Save your answer before changing questions.');
           return;
         }
-        detail(jobId,'Interview prep',next);
+        prepare(job,next);
       }
       field.onchange=()=>change(field.value);
       const next=prep.querySelector('[data-next]');
       if (next) next.onclick=()=>change(next.dataset.next);
     }
-    if (prep) panel.querySelector('#mock').onclick=()=>{
+    panel.querySelector('#mock').onclick=()=>{
       const answer=prep.elements.practice.value.trim();
       const prompt=prep.elements.question?.value?prep.querySelector('.practice-prompt').textContent:'';
       const context=[job.company+' · '+job.title,job.note,prompt,answer?'My answer\n'+answer:''].filter(Boolean).join('\n');
@@ -506,34 +815,102 @@ export async function jobs(id, visible) {
         prompt?'Run a practice interview for this role. Ask the selected question first and wait. Ask one follow-up about constraints or evidence, then give concrete feedback.':
         'Run a senior engineering mock interview for this role. Use the supplied details to ask one concrete design or debugging question. Wait for my answer, then assess the trade-offs and give one follow-up at a time.');
     };
-    if (prep) bindForm(prep,fields=>save('practice',fields,'Interview answer saved.','Interview prep',fields.question||''));
-    const draft=panel.querySelector('#draft-form');
-    if (draft) bindForm(draft,fields=>save('draft',{...fields,verified:!!fields.verified},'Draft saved.'));
-    const pay=panel.querySelector('#review-pay');
-    if (pay) pay.onclick=()=>save('pay',{},'Salary reviewed.');
-    const send=panel.querySelector('#single-preview');
-    if (send) send.onclick=()=>preview([job],1,jobId);
+    bindForm(prep,async fields=>{
+      await api('jobs',{action:'practice',id:job.id,version:job.version,...fields});
+      await refresh();
+      if (!visible() || !prep.isConnected) return;
+      prepare(data.jobs.find(row=>row.id===job.id),fields.question||'');
+      toast('Interview answer saved.');
+    });
   }
 
-  main.querySelector('#add-job').onclick=()=>addJob(refresh);
-  main.querySelector('#find-jobs').onclick=()=>findOpenings(async saved=>{await refresh();if (visible()) detail(saved.id);});
-  main.querySelector('#digests').onclick=()=>showDigests(data);
-  main.querySelector('#boards').onclick=()=>showBoards(data);
+  for (const button of hub.querySelectorAll('[data-view]')) button.onclick=()=>changeView(button.dataset.view);
+  $('#add-job').onclick=()=>addJob(view==='cold',async saved=>{
+    await refresh(saved.id);
+    if (!visible()) return;
+    if (saved.purpose==='Cold email') $('#draft-email')?.click();
+  });
+  $('#digests').onclick=()=>showDigests(data);
+  $('#boards').onclick=async()=>{
+    try {
+      const boards=await api('openings');
+      if (visible()) showBoards(data,boards.feeds);
+    } catch(e) {errorMessage(e,error);}
+  };
+  $('#results').onclick=()=>{
+    const panel=modal('Results',progress(data),'wide');
+    panel.querySelector('.conversions').open=true;
+    for (const link of panel.querySelectorAll('a[href^="#jobs/"]')) link.onclick=e=>{
+      e.preventDefault();
+      openTracked(link.hash.split('/')[1]);
+    };
+  };
+  $('#back-list').onclick=backToList;
+  $('#more-filters').onclick=e=>{
+    const options=$('#feed-filters');
+    options.hidden=!options.hidden;
+    e.currentTarget.setAttribute('aria-expanded',String(!options.hidden));
+  };
+  sync.onclick=async()=>{
+    if (browsing()) return loadFeed(true);
+    sync.disabled=true;
+    error.hidden=true;
+    try {
+      await refresh();
+      toast('Tracker refreshed.');
+    } catch(e) {errorMessage(e,error);}
+    finally {if (!browsing()) sync.disabled=false;}
+  };
+  function applyFilters() {
+    offset=0;
+    const count=Number(!!filters.age.value)+Number(filters.stretch.checked)+Number(filters.fresh.checked);
+    $('#more-filters').innerHTML=icon('funnel-simple')+'<span>Filters</span>'+(count?' ('+count+')':'');
+    redraw();
+  }
+  controls.onsubmit=e=>e.preventDefault();
+  controls.oninput=$('#feed-filters').oninput=sort.onchange=applyFilters;
+  date.onchange=()=>{
+    if (!date.value || !date.validity.valid) date.value=data.date;
+    refresh().catch(e=>{date.value=data.selectedDay;errorMessage(e,error);});
+  };
+  list.onclick=e=>{
+    if (e.target.closest('#clear-jobs')) {
+      if (browsing()) controls.reset();
+      else search.value=stage.value=area.value='';
+      applyFilters();
+      search.focus();
+      return;
+    }
+    const row=e.target.closest('.job-row');
+    if (row) select(matches[offset+[...list.children].indexOf(row)],null,true);
+  };
+  pager.onclick=e=>{
+    const button=e.target.closest('button');
+    if (!button) return;
+    offset+=button.id==='prev-jobs'?-size:size;
+    renderRows();
+    list.firstElementChild.focus({preventScroll:true});
+  };
+  reader.onclick=async event=>{
+    const button=event.target.closest('[data-save-role]');
+    if (!button) return;
+    button.disabled=true;
+    try {
+      const saved=await api('openings',{action:'shortlist',posting:button.dataset.saveRole});
+      await refresh(saved.id);
+      toast('Saved to applications.');
+    } catch(e) {button.disabled=false;errorMessage(e,error);}
+  };
   batch.elements.limit.oninput=updatePreview;
   bindForm(batch,fields=>preview(ready,Number(fields.limit)));
-  search.oninput=stage.onchange=area.onchange=purpose.onchange=()=>{offset=0;renderRows();};
-  date.onchange=()=>{if(date.value)refresh();};
-  main.onclick=event=>{
-    const link=event.target.closest('a[href^="#jobs/"]');
-    if (!link || !visible() || event.ctrlKey || event.metaKey) return;
-    event.preventDefault();
-    detail(link.hash.split('/')[1]);
-  };
-  draw();
-  if (id) {
-    detail(id);
-    dialog.addEventListener('close',()=>{
-      if(location.hash==='#jobs/'+id) history.replaceState(null,'','#jobs');
-    },{once:true});
+  indexJobs();
+  if (views.some(([name])=>name===id)) changeView(id);
+  else {
+    changeView('tracker',id);
+    if (id) {
+      openTracked(id);
+      const job=data.jobs.find(row=>row.id===id);
+      if (job?.stage==='Interview') prepare(job);
+    }
   }
 }

@@ -1,5 +1,6 @@
-# The source guide, correspondence and all application materials stay on this Mac.
+# Only the course guide belongs in Git LFS. Keep other PDFs local.
 *.pdf
+!/AI_Master_Combined_Sequential_Guide.pdf
 *.tex
 frontier-applications*.md
 gmail*.json

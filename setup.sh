@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install a local checkout without committing or duplicating the private guide.
+# Verify the course edition before installing dependencies.
 set -eu
 umask 077
 if [ "$#" -gt 1 ]; then
@@ -15,7 +15,7 @@ cd "$(dirname "$0")"
 target=AI_Master_Combined_Sequential_Guide.pdf
 guide=${guide:-"$target"}
 if [ ! -f "$guide" ] || [ ! -r "$guide" ]; then
-    echo 'Pass the local 10,402-page guide to ./setup.sh. The books are outside Git.' >&2
+    echo 'Run git lfs pull or pass the local 10,402-page guide to ./setup.sh.' >&2
     exit 1
 fi
 for required in uv npm tesseract shasum; do
@@ -25,7 +25,7 @@ tesseract --list-langs 2>/dev/null | grep -qx eng || { echo 'Install English dat
 expected=b912e2157799e6abf80b64f3c13fa5510038b2a7482e083a87c8e780af1e8809
 actual=$(shasum -a 256 < "$guide")
 if [ "${actual%% *}" != "$expected" ]; then
-    echo 'This PDF differs from the edition used to build the course. No files changed.' >&2
+    echo 'Expected the full course PDF. Run git lfs pull if the checkout only contains a pointer.' >&2
     exit 1
 fi
 if [ -e "$target" ] || [ -L "$target" ]; then
