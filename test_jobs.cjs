@@ -307,6 +307,7 @@ with make_server(0,root,index=None,tracker=root/"tracker.md") as app:
   await choose('provider','claude');
   await choose('scope','remote');
   await page.fill('#dialog [name=skills]','Python, Python');
+  await page.fill('#dialog [name=companies]','Zscaler, zscaler');
   await page.fill('#dialog [name=years]','4');
   await click('#dialog [name=startTracker]');
   await save();
@@ -319,14 +320,25 @@ with make_server(0,root,index=None,tracker=root/"tracker.md") as app:
   await wait('#connections');
   assert.equal(await page.inputValue('#dialog [name=provider]'),'claude');
   assert.equal(await page.inputValue('#dialog [name=skills]'),'Python');
+  assert.equal(await page.inputValue('#dialog [name=companies]'),'Zscaler');
   assert.equal(await page.locator('#dialog [name=startTracker]').count(),0);
   await choose('scope','india');
   await save();
   await click('#sync-jobs');
+  await wait('#sync-jobs:enabled');
   await page.locator('.role-head').filter({hasText:'Zscaler'}).waitFor();
   assert.equal(await page.inputValue('#feed-filters [name=source]'),'live');
   assert.equal(await page.isDisabled('[name=focus] [value=priority]'),false);
   assert.match(await page.innerText('#job-reader'),/Matching skills\s+Python/);
+  await click('[data-people]');
+  await wait('[data-team]');
+  assert.equal(await page.inputValue('#people-search'),'Zscaler');
+  assert.match(await page.innerText('.lead'),/Priority employer/);
+  await click('[data-team]');
+  assert.match(await page.inputValue('#lead-form [name=opening]'),/zscaler\/jobs\/5267221007/);
+  assert.equal(await page.inputValue('#lead-form [name=source]'),'');
+  assert.equal(await page.inputValue('#lead-form [name=route]'),'Research only');
+  await click('#dialog [data-close]');
   await click('[data-fit]');
   await wait('#assist-send:enabled');
   assert.equal(await page.inputValue('#provider'),'claude');
@@ -353,6 +365,7 @@ with make_server(0,root,index=None,tracker=root/"tracker.md") as app:
   await click('[data-view=openings]');
   await click('#more-filters');
   await page.selectOption('#feed-filters [name=source]','saved');
+  await wait('#feed-filters [name=source]:enabled');
   await wait('[data-save-role]');
   await click('[data-save-role]');
   await wait('#draft-email');
@@ -364,6 +377,84 @@ with make_server(0,root,index=None,tracker=root/"tracker.md") as app:
   await wait('#assist-send:enabled');
   assert.equal(await page.inputValue('#provider'),'claude');
   await click('#assist-close');
+  assert.deepEqual(errors,[]);
+});
+
+test('Hiring sources stay private and a reviewed invitation can start one unsent email',async t=>{
+  const {host,page}=await workspace(t,`
+import sys
+from pathlib import Path
+from application_server import make_server
+root = Path(sys.argv[1])
+tracker = root/"tracker.md"
+tracker.touch()
+with make_server(0,root,index=None,tracker=tracker) as server:
+    print(server.server_port,flush=True)
+    server.serve_forever()
+`);
+  const errors=[],actions=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/*',route=>{
+    const req=route.request();
+    if (!req.url().startsWith(host+'/') || req.method()==='POST' && req.url()!==host+'/api/people') {
+      errors.push(req.url());
+      return route.abort();
+    }
+    if (req.method()==='POST') actions.push(req.postDataJSON().action);
+    return route.continue();
+  });
+  const field=name=>page.locator('#lead-form [name='+name+']');
+  await page.goto(host+'/#jobs/people');
+  await page.click('#new-person');
+  for (const [key,value] of Object.entries({name:'Platform hiring team',company:'Zscaler',title:'Software Engineer II',
+    location:'Bengaluru',source:'https://www.zscaler.com/careers',years:'2',
+    evidence:'For questions about this Python role, contact hiring@example.org.'})) await field(key).fill(value);
+  await field('segment').selectOption({label:'Big tech'});
+  await field('route').selectOption({label:'Email invited'});
+  await field('confirmed').fill(await field('confirmed').getAttribute('max'));
+  await field('existing').check();
+  await page.click('#lead-form .primary');
+  await page.waitForSelector('[data-edit]');
+  assert.equal(await page.inputValue('#people-view'),'held');
+  assert.match(await page.innerText('.lead'),/existing conversation/);
+  assert.equal(await page.locator('[data-write]').count(),0);
+  await page.click('[data-edit]');
+  assert.ok(await field('existing').isChecked());
+  await field('existing').uncheck();
+  await page.click('#lead-form .primary');
+  await page.waitForSelector('[data-write]');
+  await page.selectOption('#people-view','invited');
+  assert.equal(await page.locator('.lead').count(),1);
+  await page.setViewportSize({width:320,height:568});
+  assert.ok(await page.locator('#dialog').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await page.selectOption('#people-type','AI lab');
+  assert.equal(await page.locator('.lead').count(),0);
+  await page.selectOption('#people-type','Big tech');
+  await page.click('[data-write]');
+  await page.waitForSelector('#draft-form');
+  assert.equal(await page.inputValue('#draft-form [name=recipient]'),'hiring@example.org');
+  assert.equal(await page.isChecked('#draft-form [name=verified]'),false);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({width:1280,height:800});
+  await page.click('#people');
+  await page.selectOption('#people-view','held');
+  assert.match(await page.innerText('.lead'),/Address already used/);
+  assert.equal(await page.locator('[data-write]').count(),0);
+  const state=await (await page.request.get(host+'/api/jobs')).json();
+  assert.equal(state.counts.cold,0);
+  assert.equal(state.jobs.length,1);
+  assert.deepEqual(actions,['save','save','draft']);
+  await page.click('#new-person');
+  for (const [key,value] of Object.entries({name:'Engineering team',company:'Zendesk',title:'Backend Engineer',
+    location:'India',source:'https://www.zendesk.com/jobs',evidence:'DM the team to ask about Python roles.'}))
+    await field(key).fill(value);
+  await field('route').selectOption({label:'DM invited'});
+  await field('confirmed').fill(await field('confirmed').getAttribute('max'));
+  await page.click('#lead-form .primary');
+  await page.click('[data-intro]');
+  await page.waitForSelector('#assistant[open]');
+  assert.match(await page.inputValue('#assist-question'),/private message/);
+  assert.deepEqual(actions,['save','save','draft','save']);
   assert.deepEqual(errors,[]);
 });
 

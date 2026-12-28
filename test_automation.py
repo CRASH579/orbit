@@ -612,8 +612,13 @@ class Forms(unittest.TestCase):
                             ("AI tools are prohibited","No AI assistance"),("Human Check required","Human verification"),
                             ("Too many requests","Site limit"),("I certify I completed this","Candidate declaration"),
                             ("Start the assessment","Assessment"),("File too large","File upload"),
-                            ("Already applied","Duplicate"),("Position has been filled","Closed posting")]:
+                            ("Already applied","Duplicate"),("Position has been filled","Closed posting"),
+                            ("Sorry, the job you're looking for is not available","Closed posting"),
+                            ("Verify you’re human","Human verification")]:
             self.assertEqual(portal.plan(dict(self.state,text=text),self.profile),(reason,[],[]))
+        description = "Build workflows with human checkpoints, security checklists and restart the testbench."
+        self.assertIsNone(portal.blocker(dict(self.state,text=description),form=False))
+        self.assertEqual(portal.blocker(dict(self.state,text=description,challenge=True)),"Human verification")
         for change in [dict(id=""),dict(writable=False),dict(label="Salary"),dict(type="checkbox"),dict(label="Reference email")]:
             state = dict(self.state,fields=[dict(self.email,**change)])
             self.assertEqual(portal.plan(state,self.profile)[0],"Missing answer")

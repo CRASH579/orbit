@@ -25,11 +25,11 @@ HIRE_BY = "2027-02-15"
 TARGETS = {"applications":30, "cold":15}
 CHANNELS = {"Application":"applications", "Cold email":"cold"}
 FORM_SIGNALS = {
-    "Human verification":r"verify (?:that )?(?:you are|you're) (?:a )?human|not a (?:ro)?bot|human (?:verification|check)|verification challenge|security check|\b(?:re|h)?captcha\b|unusual (?:traffic|activity)|bot detected",
+    "Human verification":r"\b(?:verify (?:that )?(?:you are|you['’]re) (?:a )?human|not a (?:ro)?bot|human (?:verification|check)|verification challenge|security check|(?:re|h)?captcha|unusual (?:traffic|activity)|bot detected)\b",
     "Sign-in":r"sign[ -]?in (?:to (?:apply|continue)|required)|personal sign.in|signing in(?:to)? (?:or|with)|log[ -]?in (?:to (?:apply|continue)|required)|verification code|whatsapp verification|one.time (?:pass(?:code|word)|code)|two.factor authentication|(?:SSO|MFA) required|enter (?:your |the )?OTP",
     "Site limit":r"access denied|too many requests|rate limit exceeded|temporarily blocked|application limit|automated (?:applications|access|tools) (?:are |is )?(?:not allowed|prohibited)",
-    "Closed posting":r"no longer (?:available|accepting applications)|position (?:is |has been )?(?:closed|filled)|job not found|listing .{1,60}does not exist|returned (?:404|410)\b|online applications are not activated",
-    "Assessment":r"(?:start|begin|take) (?:the |your )?(?:test|assessment|interview|coding challenge)|own assignment",
+    "Closed posting":r"no longer (?:available|accepting applications)|position (?:is |has been )?(?:closed|filled)|job (?:not found|(?:you['’]re looking for )?is not available)|listing .{1,60}does not exist|returned (?:404|410)\b|online applications are not activated",
+    "Assessment":r"\b(?:start|begin|take) (?:the |your )?(?:test|assessment|interview|coding challenge)\b|own assignment",
     "No AI assistance":r"\b(?:no|without|(?:do|may|must|should) not use|without (?:the )?use of) (?:any )?(?:generative )?"
                        r"(?:ai|artificial intelligence|chatgpt)\b(?! (?:experience|background|knowledge) (?:is )?required)"
                        r"|\bai (?:tools?|assistance|use) (?:are |is )?(?:not (?:allowed|permitted)|prohibited|may not be used)",
@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS preferences(
 );
 INSERT OR IGNORE INTO preferences(id) VALUES(1);
 CREATE TABLE IF NOT EXISTS search_skills(skill TEXT PRIMARY KEY COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS priority_companies(company TEXT PRIMARY KEY COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS people(
+    id TEXT PRIMARY KEY, company TEXT, name TEXT, segment TEXT, title TEXT, location TEXT,
+    source TEXT, opening TEXT, route TEXT, address TEXT COLLATE NOCASE, years REAL,
+    evidence TEXT, question TEXT, confirmed TEXT, checked TEXT, existing INTEGER DEFAULT 0, version INTEGER DEFAULT 1
+);
 CREATE TABLE IF NOT EXISTS daily_limits(day TEXT PRIMARY KEY, applications INTEGER, cold INTEGER);
 CREATE TABLE IF NOT EXISTS jobs(
     id TEXT PRIMARY KEY, posting TEXT, company TEXT, title TEXT, location TEXT, url TEXT, purpose TEXT,
@@ -322,6 +328,7 @@ def preferences(db):
         prefs.update(start=GOAL_START,interviewBy=INTERVIEW_BY,hireBy=HIRE_BY)
     prefs.update(limits(db,today().isoformat()))
     prefs.update(stretch=bool(prefs["stretch"]), fresh=bool(prefs["fresh"]),
+                 companies=[r[0] for r in db.execute("SELECT company FROM priority_companies ORDER BY company")],
                  skills=[r[0] for r in db.execute("SELECT skill FROM search_skills ORDER BY skill")])
     return prefs
 
@@ -339,6 +346,11 @@ def save_preferences(db, data):
     if (not isinstance(skills,list) or len(skills)>60 or any(not isinstance(s,str)
             or not 1<=len(s.strip())<=50 or not s.isprintable() or "," in s or "@" in s for s in skills)):
         raise ValueError("Enter up to 60 skill names of 50 characters or fewer.")
+    companies = data.get("companies")
+    if companies is not None and (not isinstance(companies,list) or len(companies)>100 or any(
+            not isinstance(s,str) or not 1<=len(s.strip())<=120 or not s.isprintable() or not re.search(r"\w",s)
+            or re.search(r"[,/@]",s) for s in companies)):
+        raise ValueError("Enter up to 100 employer names, separated by commas.")
     if any(type(data.get(k)) is not int or not 0<=data[k]<=maximum for k,maximum in TARGETS.items()):
         raise ValueError("Use daily limits up to 30 applications and 15 cold emails.")
     if any(type(data.get(k)) not in (float,int) or not 0<data[k]<=10000
@@ -358,6 +370,9 @@ def save_preferences(db, data):
         db.execute("INSERT OR REPLACE INTO daily_limits VALUES(?,?,?)",(day,data["applications"],data["cold"]))
     db.execute("DELETE FROM search_skills")
     db.executemany("INSERT OR IGNORE INTO search_skills VALUES (?)", ((s.strip(),) for s in skills))
+    if companies is not None:
+        db.execute("DELETE FROM priority_companies")
+        db.executemany("INSERT OR IGNORE INTO priority_companies VALUES (?)", ((s.strip(),) for s in companies))
     return preferences(db)
 
 
@@ -376,8 +391,18 @@ def location_rank(location):
     return 4
 
 
-def job_card(row):
+def company_key(company):
+    return re.sub(r"[\W_]+","",company.casefold())
+
+
+def conversations(db):
+    return {company_key(r[0]) for r in db.execute("SELECT company FROM people WHERE existing")}
+
+
+def job_card(row,warm):
     job = dict(row)
+    if job["purpose"]=="Cold email" and not job["pause"] and company_key(job["company"]) in warm:
+        job["pause"] = "Use the existing conversation. See Find people."
     job["payHold"] = held_for_pay(job)
     job["discovery"] = lead_site(job["url"])
     # Group older notes for review only. Never turn an inferred label into an employer pause or an answer.
@@ -417,7 +442,7 @@ def card(db, job_id):
     row = db.execute(JOB_QUERY + " WHERE j.id=?", (job_id,)).fetchone()
     if not row:
         raise ValueError("Choose a job from the pipeline.")
-    return job_card(row)
+    return job_card(row,conversations(db))
 
 
 def action_for(job, day):
@@ -527,7 +552,8 @@ def pipeline(db, day=None):
     current = today().isoformat()
     day = day or current
     date.fromisoformat(day)
-    jobs = [job_card(row) for row in db.execute(JOB_QUERY + " ORDER BY j.updated DESC,j.rowid DESC")]
+    warm = conversations(db)
+    jobs = [job_card(row,warm) for row in db.execute(JOB_QUERY + " ORDER BY j.updated DESC,j.rowid DESC")]
     jobs.sort(key=lambda row: location_rank(row["location"]))
     actions = []
     for job in jobs:
@@ -553,7 +579,7 @@ def pipeline(db, day=None):
             key = CHANNELS[job["purpose"]]
             available[key] = max(0,available[key]-1)
     return dict(jobs=jobs, preferences=prefs, stages=STAGES, formStops=FORM_STOPS, actions=actions, counts=daily_counts(jobs,day), date=current, events=activity,
-                available=available, selectedDay=day, pauses=rows(db,"SELECT * FROM employer_pauses ORDER BY company"),
+                available=available, selectedDay=day, conversations=sorted(warm), pauses=rows(db,"SELECT * FROM employer_pauses ORDER BY company"),
                 interviewFormats=INTERVIEW_FORMATS, answers=rows(db, "SELECT * FROM job_answers"),
                 targets=limits(db,day), remaining=remaining, campaign=campaign,
                 writing=rows(db, "SELECT job,heading,subject,body,link FROM writing ORDER BY rowid"),

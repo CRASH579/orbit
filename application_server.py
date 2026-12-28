@@ -22,6 +22,7 @@ import employers
 import gmail_draft
 import jobs
 import openings
+import people
 from mailer import Mailer, check_attachment, send_batch
 import study
 
@@ -33,7 +34,7 @@ MODULES = ROOT / "node_modules"
 STATIC = {
     "/" + name: ROOT / name for name in (
         "index.html", "styles.css", "app.js", "learn.js", "jobs.js", "ui.js", "python-worker.js",
-        "assist.js", "assist.css", "selection.js", "openings.js", "settings.js",
+        "assist.js", "assist.css", "selection.js", "openings.js", "settings.js", "people.js",
         "assets/ship.png", "assets/planets.png", "assets/orbit.png"
     )
 }
@@ -272,6 +273,15 @@ class Handler(BaseHTTPRequestHandler):
                 if "q" not in params:
                     result["feeds"] = openings.feed_status(db)
                 return result
+        if path == "/api/people":
+            storage = self.server.storage
+            skills = candidate.skills(storage)
+            with storage.connect(write=True) as db:
+                warning = jobs.reconcile(db,storage.tracker)
+            with storage.connect() as db:
+                result = people.find(db,skills)
+                result["warning"] = warning
+                return result
         if path == "/api/openings":
             skills = candidate.skills(self.server.storage)
             with self.server.storage.connect() as db:
@@ -434,7 +444,16 @@ class Handler(BaseHTTPRequestHandler):
                     result = openings.available(db,payload.get("scope"),skills,"live")
             else:
                 with self.server.storage.connect(write=True) as db:
-                    if path == "/api/settings":
+                    if path == "/api/people":
+                        if payload.get("action")=="save":
+                            result = people.save(db,payload)
+                        elif payload.get("action")=="draft":
+                            if jobs.reconcile(db,self.server.storage.tracker):
+                                raise ValueError("Restore the private tracker before preparing a message.")
+                            result = people.start_draft(db,payload)
+                        else:
+                            raise ValueError("Choose a hiring source action.")
+                    elif path == "/api/settings":
                         if payload.get("startTracker") is True:
                             tracker = self.server.storage.tracker
                             if db.execute("SELECT 1 FROM imports WHERE source='Tracker'").fetchone() or tracker.exists():

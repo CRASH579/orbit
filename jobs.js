@@ -2,6 +2,7 @@ import {
   api, main, dialog, modal, toast, icon, bindForm, dateLabel, escapeText as esc, external, errorMessage
 } from './ui.js';
 import {rehearse} from './assist.js';
+import {findPeople} from './people.js';
 import {regions, ages} from './settings.js';
 import {roleHeader, matchingOpenings, openingDetail, feedStatus, formQuestions} from './openings.js';
 
@@ -419,6 +420,7 @@ function workspace(data) {
           <span>${label}</span><span class="short-label">${short}</span><small></small></button>`).join('')}
       </div>
       <div class="job-tools">
+        <button id="people" aria-label="Find people"><span>Find people</span><span class="short-label">People</span></button>
         <button id="digests" aria-label="Interview guides"><span>Interview guides</span><span class="short-label">Prep</span></button>
         <button id="boards" title="Job boards" aria-label="Job boards"><span>Job boards</span><span class="short-label">Boards</span></button>
         <button id="results" title="Results" aria-label="Results">Results</button>
@@ -965,10 +967,14 @@ export async function jobs(id, visible) {
   }
 
   for (const button of hub.querySelectorAll('[data-view]')) button.onclick=()=>changeView(button.dataset.view);
+  async function openColdDraft(id) {
+    await refresh(id);
+    if (visible()) $('#draft-email')?.click();
+  }
+  $('#people').onclick=()=>findPeople(openColdDraft);
   $('#add-job').onclick=()=>addJob(view==='cold',async saved=>{
+    if (saved.purpose==='Cold email') return openColdDraft(saved.id);
     await refresh(saved.id);
-    if (!visible()) return;
-    if (saved.purpose==='Cold email') $('#draft-email')?.click();
   });
   $('#digests').onclick=()=>showDigests(data);
   $('#boards').onclick=async()=>{
@@ -1053,10 +1059,11 @@ export async function jobs(id, visible) {
     list.firstElementChild.focus({preventScroll:true});
   };
   reader.onclick=async event=>{
-    const fit=event.target.closest('[data-fit]');
+    const fit=event.target.closest('[data-fit],[data-people]');
     if (fit) {
       const group=matches.find(row=>row.posting===active);
-      const row=[group,...group.alternatives].find(r=>r.posting===fit.dataset.fit);
+      const row=[group,...group.alternatives].find(r=>r.posting===(fit.dataset.fit||fit.dataset.people));
+      if (fit.dataset.people) return findPeople(openColdDraft,row);
       return rehearse([[row.company,row.title,row.location].join(' · '),row.summary,row.requirement,
         row.skills.length?'Matching keywords only: '+row.skills.join(', '):''].filter(Boolean).join('\n'),
         'Compare the posting with the evidence supplied. List likely matches, missing qualifications and the most important question to verify before applying. Do not assume that keyword matches establish experience.');
@@ -1095,7 +1102,10 @@ export async function jobs(id, visible) {
   batch.elements.limit.oninput=updatePreview;
   bindForm(batch,fields=>preview(ready,Number(fields.limit)));
   indexJobs();
-  if (views.some(([name])=>name===id)) changeView(id);
+  if (id==='people') {
+    changeView('cold');
+    $('#people').click();
+  } else if (views.some(([name])=>name===id)) changeView(id);
   else {
     changeView('tracker',id);
     if (id) {

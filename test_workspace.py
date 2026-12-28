@@ -1,6 +1,6 @@
 """Portable job search and private setup on a fresh checkout."""
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import timedelta
 import fcntl
 from http.client import HTTPConnection
@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import pymupdf
 
 import application_server as server
@@ -17,6 +17,7 @@ import candidate
 import catalog
 import jobs
 import openings
+import people
 import portal
 from study import now, today
 from test_orbit import memory
@@ -73,9 +74,13 @@ class PublicListings(unittest.TestCase):
             openings.shortlist(db,ROLE,saved=True)
 
     def test_reject_sensitive_links_or_formula_cells_before_replacing_file(self):
+        link = "https://news.ycombinator.com/item?id=50723810"
+        self.db.execute("UPDATE openings SET url=?",(link,))
         catalog.export(self.db,self.path)
         original = self.path.read_bytes()
+        self.assertIn(link.encode(),original)
         for url in (ROLE+"?token=secret",ROLE+"#contact",ROLE+"/confirmation",ROLE+"?board=private",
+                    ROLE+"?id=50723810",link+"private",link+"&auth=private",
                     "https://user@example.org/jobs/112233", "https://localhost/jobs/1"):
             with self.subTest(url=url),self.assertRaises(ValueError):
                 self.db.execute("UPDATE openings SET url=?",(url,))
@@ -118,6 +123,24 @@ class PublicListings(unittest.TestCase):
         first, second = openings.available(db)["openings"]
         self.assertEqual((first["title"],second["title"]),("Software Engineer","Hydrology Engineer"))
         self.assertFalse(first["priority"] or first["stretch"])
+
+    def test_a_tracked_direct_job_hides_the_mirror_but_not_a_different_location(self):
+        db = self.db
+        direct = "https://jobs.lever.co/netomi/3d500423-7cac-4ef0-9834-5f895f03a00e"
+        mirror = "https://himalayas.app/companies/netomi/jobs/sde-ii-backend"
+        db.execute("DELETE FROM openings")
+        for url,location in [(direct,"Remote - India"),(mirror,"Remote · India"),(direct+"2","Delhi")]:
+            db.execute("INSERT INTO openings VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       (url,"zscaler","Netomi","SDE II - Backend",location,url,today().isoformat(),"","",None,None))
+        catalog.export(db,self.path)
+        catalog.install(db,self.path)
+        openings.shortlist(db,direct)
+        for source in ("live","saved"):
+            job, = openings.available(db,source=source)["openings"]
+            self.assertEqual((job["location"],job["alternatives"]),("Delhi",[]))
+        db.execute("UPDATE jobs SET url=?,posting=?",(mirror,mirror))
+        job, = openings.available(db)["openings"]
+        self.assertEqual({r["url"] for r in [job,*job["alternatives"]]},{direct,direct+"2"})
 
     def test_queue_filters_old_postings_by_saved_age(self):
         db = self.db
@@ -175,6 +198,154 @@ class PublicListings(unittest.TestCase):
             with self.assertRaises(ValueError):
                 jobs.save_preferences(db,dict(prefs,**change))
         self.assertEqual(jobs.preferences(db),changed)
+
+
+class HiringResearch(unittest.TestCase):
+    def setUp(self):
+        self.db = memory()
+        self.addCleanup(self.db.close)
+        self.db.executescript(openings.TABLES)
+        self.day = today().isoformat()
+        self.lead = dict(company="Zscaler",segment="Big tech",name="Platform hiring team",title="Software Engineer II",
+                         location="Bengaluru",source="https://www.zscaler.com/careers",route="Email invited",
+                         evidence="For questions about the Python role, contact hiring@example.org.",years=2,confirmed=self.day)
+
+    def lead_for(self,**changes):
+        key = people.save(self.db,dict(self.lead,**changes))["id"]
+        return next(p for p in people.find(self.db,{"Python"})["people"] if p["id"]==key)
+
+    def test_private_signal_becomes_one_unreviewed_contact_only_on_request(self):
+        person = self.lead_for()
+        self.assertEqual((person["score"],person["status"],person["draft"]),(5,"Contact invited",True))
+        self.assertEqual(jobs.pipeline(self.db)["jobs"],[])
+        with self.assertRaisesRegex(ValueError,"already"):
+            self.lead_for(company="Cloud",name="Recruitment",source="https://example.org/jobs")
+        job = jobs.card(self.db,people.start_draft(self.db,person)["id"])
+        self.assertEqual((job["contact"],job["purpose"],job["stage"]),("hiring@example.org","Cold email","Shortlisted"))
+        self.assertFalse(job["verified"] or job["ready"] or job["submitted"])
+        self.assertEqual(jobs.pipeline(self.db)["counts"]["cold"],0)
+        with self.assertRaises(ValueError):
+            people.start_draft(self.db,person)
+        self.assertEqual(people.find(self.db)["people"][0]["status"],"On hold")
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp)/"listings.tsv"
+            catalog.export(self.db,file)
+            self.assertNotIn("Zscaler",file.read_text())
+            self.assertNotIn("hiring@",file.read_text())
+
+    def test_routes_date_and_experience_are_distinct(self):
+        old = self.lead_for(confirmed=(today()-timedelta(days=30)).isoformat())
+        self.assertEqual(old["status"],"Verify first")
+        person = old
+        for fields,status in ((dict(question="Has this reopened?"),"Verify first"),
+                              (dict(years=4),"On hold"),(dict(location="Seattle"),"Verify first"),
+                              (dict(route="Apply by email",evidence="Send a resume to hiring@example.org."),"Application only"),
+                              (dict(route="DM invited",evidence="DM the team for a referral."),"Contact invited")):
+            person = self.lead_for(id=person["id"],version=person["version"],**fields)
+            self.assertEqual(person["status"],status)
+            self.assertFalse(person["draft"])
+            with self.assertRaises(ValueError):
+                people.start_draft(self.db,person)
+        with self.assertRaisesRegex(ValueError,"changed"):
+            people.save(self.db,dict(self.lead,id=old["id"],version=old["version"]))
+        with self.assertRaises(ValueError):
+            people.start_draft(self.db,old)
+        self.assertEqual(jobs.pipeline(self.db)["jobs"],[])
+
+    def test_conversation_pauses_other_cold_contacts_even_on_an_existing_draft(self):
+        first = self.lead_for()
+        job = people.start_draft(self.db,first)
+        self.lead_for(name="Recruiting team",company="Z-Scaler",route="DM invited",
+                      source="https://www.zscaler.com/jobs",evidence="Message me about the Python team.",existing=True)
+        self.assertTrue(all("existing conversation" in p["hold"] for p in people.find(self.db)["people"]))
+        saved = jobs.card(self.db,job["id"])
+        self.assertIn("existing conversation",saved["pause"])
+        with self.assertRaisesRegex(ValueError,"hold"):
+            jobs.save_job(self.db,dict(action="draft",id=saved["id"],version=saved["version"]))
+        with patch("portal.orbit",return_value=jobs.pipeline(self.db)),self.assertRaisesRegex(ValueError,"existing conversation"):
+            portal.check_recipient(ROLE,"Z Scaler",True,"new@example.org")
+        application = jobs.save_job(self.db,dict(action="add",company="Zscaler",title="Backend",
+                                                 location="India",url=ROLE))
+        self.assertFalse(application["pause"])
+
+    def test_daily_refresh_includes_only_invited_cold_email_sources(self):
+        person = self.lead_for()
+        self.lead_for(company="Zendesk",name="Referrals",source="https://www.zendesk.com/jobs",
+                      route="DM invited",evidence="Message the team for a referral.")
+        state = jobs.pipeline(self.db)
+        with patch("portal.orbit",side_effect=[openings.available(self.db),state,people.find(self.db)]),patch("builtins.print") as output:
+            portal.queue(True,5)
+        shown = str(output.call_args_list)
+        self.assertIn(person["source"],shown)
+        self.assertNotIn("Zendesk",shown)
+        self.assertNotIn(person["address"],shown)
+        self.assertFalse(jobs.pipeline(self.db)["jobs"])
+
+    def test_priority_employers_sort_within_status_and_do_not_override_stale_posts(self):
+        self.lead_for()
+        candidate = self.lead_for(name="Platform",company="Zendesk",route="DM invited",years=None,
+                                  source="https://www.zendesk.com/jobs",evidence="Message me about the team.")
+        self.assertEqual(people.find(self.db)["people"][0]["company"],"Zscaler")
+        prefs = jobs.preferences(self.db)
+        jobs.save_preferences(self.db,dict(prefs,companies=["Zen-desk"]))
+        self.assertEqual(people.find(self.db)["people"][0]["company"],"Zendesk")
+        self.lead_for(id=candidate["id"],version=candidate["version"],name="Platform",company="Zendesk",
+                      source=candidate["source"],route=candidate["route"],evidence=candidate["evidence"],confirmed="")
+        self.assertEqual(people.find(self.db)["people"][0]["company"],"Zscaler")
+
+    def test_draft_rechecks_activity_pause_and_capacity(self):
+        db = self.db
+        person = self.lead_for()
+        prefs = jobs.preferences(db)
+        jobs.save_preferences(db,dict(prefs,cold=0))
+        with self.assertRaises(ValueError):
+            people.start_draft(db,person)
+        jobs.save_preferences(db,prefs)
+        jobs.save_job(db,dict(action="pause_employer",company="Z-Scaler",detail="Review the earlier submission."))
+        with self.assertRaises(ValueError):
+            people.start_draft(db,person)
+        db.execute("DELETE FROM employer_pauses")
+        job = jobs.ensure_job(db,"Cloud","Applications","Remote","https://example.org/role")
+        jobs.event(db,job,self.day,"Failed","Rejected",recipient="HIRING@example.org")
+        self.assertIn("Address",people.find(db)["people"][0]["hold"])
+        with self.assertRaises(ValueError):
+            people.start_draft(db,person)
+
+    def test_no_addresses_from_footers_or_forbidden_channels(self):
+        for unsafe in ("For disability accommodations, contact team@example.org about this job.",
+                       "For role questions, email team@example.org. Apply online only.",
+                       "Report hiring fraud to security@example.org.", "Contact info@example.org.", "Email hiring@example.org.",
+                       "For job questions email one@example.org or two@example.org.",
+                       "Send your resume to team@example.org."):
+            with self.assertRaises(ValueError):
+                self.lead_for(evidence=unsafe)
+        for bad in (dict(route="DM invited"),dict(source="javascript:alert(1)"),dict(source="https://mail.google.com/u/1"),
+                    dict(source="https://example.org/?token=secret"),dict(confirmed="2999-01-01"),dict(years=-1),dict(existing="false")):
+            with self.assertRaises(ValueError):
+                self.lead_for(**bad)
+        self.assertFalse(people.find(self.db)["people"])
+
+    def test_live_hiring_instructions_are_extracted_before_truncation_and_removed_when_retired(self):
+        db = self.db
+        role = dict(title="Software Engineer II",location=dict(name="Bengaluru"),company_name="Zscaler",
+                    absolute_url=ROLE,first_published=self.day,id=5267221007,
+                    content="<p>Build Python services.</p><p>3 years of software engineering experience.</p>"+
+                            "Build technical APIs. "*90+"<p>"+self.lead["evidence"]+"</p>")
+        storage=Mock(connect=lambda **kwargs:nullcontext(db))
+        with patch("openings.BOARDS",{"greenhouse":["zscaler"]}),patch("candidate.skills",return_value={"Python"}), \
+             patch("openings.read",side_effect=[dict(jobs=[role]),dict(jobs=[])]):
+            openings.refresh(storage)
+            report=people.find(db,{"Python"})
+            self.assertFalse(report["people"])
+            self.assertEqual(report["teams"][0]["invitation"],self.lead["evidence"])
+            self.assertEqual(report["teams"][0]["url"],ROLE)
+            # A senior job at the same company must not hide a separate suitable team.
+            self.lead_for(years=8,route="DM invited",evidence="DM the team about senior positions.")
+            self.assertEqual(len(people.find(db)["teams"]),1)
+            db.execute("UPDATE feeds SET checked='2020-01-01'")
+            openings.refresh(storage)
+            self.assertEqual(people.find(db)["teams"],[])
+            self.assertFalse(db.execute("SELECT 1 FROM posting_invites").fetchone())
 
 
 class FreshInstall(unittest.TestCase):

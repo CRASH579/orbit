@@ -45,6 +45,7 @@ export function matchingOpenings(data,include,filters,order) {
 function flags(row) {
   return (row.saved?`<span class="stage">Last seen ${dateLabel(row.checked)}</span>`:'')+
     (row.priority?'<span class="stage">Top pick</span>':'')+
+    (row.preferred?'<span class="stage">Priority employer</span>':'')+
     (row.sourcePaused?'<span class="stage attention">Cached · board paused</span>':'')+
     (row.discovery?'<span class="stage">Verify employer link</span>':'')+
     (row.below?'<span class="stage attention">Below target</span>':'')+
@@ -58,6 +59,7 @@ function flags(row) {
 function actions(row) {
   return `<button class="primary" data-save-role="${esc(row.posting)}">Shortlist</button>
     <button data-fit="${esc(row.posting)}">Review fit</button>
+    <button data-people="${esc(row.posting)}">Find people</button>
     ${row.form?`<button data-form-check="${esc(row.posting)}">Check form</button>`:''}
     ${row.needsDetails && !row.sourcePaused && !row.pause?`<button data-requirements="${esc(row.posting)}">Check requirements</button>`:''}
     ${external(row.url,row.discovery?'View on '+row.board:row.saved||row.below||row.pause||row.sourcePaused?'Open posting':'View & apply','button')}`;

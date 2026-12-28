@@ -68,6 +68,18 @@ Open **Results** to compare first contacts over the past 30 days by channel and 
 
 The job action on Voyage opens the role. An invitation opens **Interview prep** with the employer thread, the original application answers where available, a preparation plan and role-specific questions. Save each answer before changing questions. The next visit resumes at the first unanswered question. **Mock interview** loads a draft into Ask AI. Review it before sending. Practice is separate from the book campaign. Close preparation materials and follow the employer’s rules during the real exercise. The candidate completes all interviews and assessments personally.
 
+## Find people
+
+Open [Find people](http://127.0.0.1:8765/#jobs/people) from Jobs or a listing. Set **Priority employers** in Settings to put your target companies first within each group. Run `.venv/bin/python -B portal.py scout --limit 5` for a read-only shortlist.
+
+**Teams** shows one relevant posting per employer in your region, up to 90 days old by default. A shorter posting age in Settings narrows the list. **Find hiring posts** opens a public search using the company, role and location. Check who wrote the post, its date and whether the employer still lists the job. Use **Add person** or **Add source** to save the evidence privately. Leave **Hiring last verified** empty if an old post is all you have.
+
+**People** separates invitations, applications and leads that need checking. Each point represents one signal among recent verification, an invitation to write, experience range, region and matching skills. The score helps order research. It cannot predict replies. Check any specialist requirements separately.
+
+**Existing conversation** pauses new cold email to that employer. Other holds include draft or delivery history, a tracked link, recent contact, employer pauses and unmet experience minimums. Review **On hold** before trying another route.
+
+Only an explicit recruiting invitation with one published address can start a local cold email from this list. The role and recipient still need review. Application instructions stay separate, and a DM invitation opens a writing prompt only. Check your inbox and drafts before any outreach. Contact details, evidence and notes stay out of `listings.tsv`.
+
 ## Daily portal workflow
 
 Use one reviewer at a time. Keep the exclusive outreach lock for a coordinated run. Reconcile the tracker, pending forms, Sent, drafts, delivery notices and employer receipts first. Check a real interview request or employer reply before starting new work. Respect the remaining daily slots and the user’s current instructions. Never infer an answer from an unrelated application.
@@ -157,7 +169,7 @@ The app imports the previous dashboard’s saved links and jobs once from the sa
 
 | File | Contents |
 | --- | --- |
-| `orbit.sqlite3` | Search settings, cached listings, roles, drafts, events, chat history and study progress |
+| `orbit.sqlite3` | Search settings, cached listings, hiring sources, contact history, roles, drafts, events, chats and study progress |
 | `guide.sqlite3` | Searchable index and curriculum derived from this edition of the PDF |
 | `applications.sqlite3` | Delivery reservations and outcomes, created when sending |
 

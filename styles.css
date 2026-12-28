@@ -372,6 +372,23 @@ dialog.job-dialog { width:min(615px,calc(100% - 28px)); }
 .settings-actions { padding:12px 20px; border-top:1px solid var(--stroke); }
 .settings-actions button { width:100%; }
 .settings-actions p { padding-bottom:8px; }
+.lead-tools { display:flex; gap:8px; flex-wrap:wrap; }
+.lead-tools input { flex:1 1 190px; }
+.lead-tools select { width:auto; }
+.lead-tools button { margin-left:auto; }
+#people-note:not(:empty) { margin-top:10px; color:var(--gold); }
+.lead { display:grid; gap:6px; padding:16px 0; overflow-wrap:anywhere; }
+.lead+.lead { border-top:1px solid var(--stroke); }
+.lead .line { flex-wrap:wrap; }
+.lead .attention { color:var(--gold); }
+.lead .inline { column-gap:18px; }
+@media (max-width:560px) {
+  .lead-tools { display:grid; grid-template-columns:minmax(0,1fr) auto; }
+  .lead-tools input { grid-column:1/-1; }
+  .lead-tools :is(input,select,button) { font-size:13px; min-width:0; padding-inline:8px; }
+  .lead-tools select { width:100%; grid-column:1; }
+  .lead-tools button { grid-area:2/2; }
+}
 #draft-form #mail-body { margin-top:-10px; }
 [data-use-answer] { margin-top:10px; }
 [role=alert]:not(.warning) { color:var(--bad); line-height:1.5; font-size:14px; }

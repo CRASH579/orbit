@@ -18,6 +18,8 @@ import candidate
 import catalog
 import employers
 import jobs
+from jobs import company_key
+from mailer import EMAIL
 from study import now, rows, today
 
 PARSER_MTIME = Path(__file__).stat().st_mtime
@@ -42,6 +44,7 @@ CREATE TABLE IF NOT EXISTS listing_info(
 CREATE TABLE IF NOT EXISTS posting_skills(
     posting TEXT, skill TEXT, PRIMARY KEY(posting,skill)
 );
+CREATE TABLE IF NOT EXISTS posting_invites(posting TEXT PRIMARY KEY, invitation TEXT);
 CREATE TABLE IF NOT EXISTS form_checks(
     posting TEXT PRIMARY KEY, checked TEXT NOT NULL, issue TEXT NOT NULL
 );
@@ -389,20 +392,53 @@ def matches(terms, text):
     return {m[0].casefold() for m in terms.finditer(text)} if terms else set()
 
 
+def invitation(text):
+    """Surface explicit recruiting instructions for review, never a guessed recipient."""
+    if "@" not in text or re.search(r"\b(?:no unsolicited|do not (?:email|contact|send)|apply (?:online|via the portal) only)\b",text,re.I):
+        return ""
+    for line in re.split(r"[\r\n]+|(?<=[.!?])\s+",text):
+        line = " ".join(line.split())
+        if len(line)>450 or len(EMAIL.findall(line))!=1:
+            continue
+        if re.search(r"\b(?:accommodat\w*|disabilit\w*|accessibility|privacy|fraud|scams?|agenc\w*|support|press|unsubscribe|complaints?|legal|security|report|do not|never|no.reply)\b",line,re.I):
+            continue
+        words = EMAIL.sub("",line)
+        if (re.search(r"\b(?:reach out|contact|send|share|e-?mail|write|apply|forward|applications? go to)\b",words,re.I)
+                and re.search(r"\b(?:roles?|opportunit(?:y|ies)|jobs?|positions?|careers?|recruit\w*|hiring|apply|applications?|candidates?|résumés?|resumes?|cvs?|portfolios?)\b",words,re.I)):
+            return line
+    return ""
+
+
+def posting_signals(source, terms):
+    text = re.sub(r"<(?:br|/p|/li|/div)\b[^>]*>","\n",unescape((source or "")[:100000]),flags=re.I)
+    text = re.sub("<[^>]+>"," ",text)
+    return matches(terms,text),invitation(text)
+
+
+def index_signals(db,posting,signals):
+    skills,invite = signals
+    db.executemany("INSERT OR IGNORE INTO posting_skills VALUES(?,?)",((posting,s) for s in skills))
+    if invite:
+        db.execute("INSERT OR REPLACE INTO posting_invites VALUES(?,?)",(posting,invite))
+    else:
+        db.execute("DELETE FROM posting_invites WHERE posting=?",(posting,))
+
+
 def fetch(board, terms=None):
     kind,token = board
     items = {}
-    skills = {}
+    signals = {}
     for row in listings(kind,token):
         try:
             if item := screen(*row[:6],worldwide=True):
                 items[jobs.listing_key(item[3])] = item+row[6:]
-                if terms:
-                    body = re.sub("<[^>]+>"," ",unescape((row[5] or "")[:100000]))
-                    skills[jobs.identity(item[3])] = matches(terms,body)
+                if not jobs.lead_site(item[3]):
+                    signals[jobs.identity(item[3])] = posting_signals(row[5],terms)
+                elif terms:
+                    signals[jobs.identity(item[3])] = posting_signals(row[5],terms)[0],""
         except (ValueError,TypeError,AttributeError):
             continue
-    return skills,list(items.values())
+    return signals,list(items.values())
 
 
 READ_FAILURES = (OSError,EOFError,HTTPException,KeyError,ValueError,TypeError,AttributeError,OverflowError,ET.ParseError)
@@ -460,7 +496,7 @@ def read_detail(row):
 
 def retire_listing(db,posting):
     db.execute("UPDATE feeds SET found=max(0,found-1) WHERE board=(SELECT board FROM openings WHERE posting=?)",(posting,))
-    for table in ("openings","posting_skills","listing_info","posting_details"):
+    for table in ("openings","posting_skills","posting_invites","listing_info","posting_details"):
         db.execute(f"DELETE FROM {table} WHERE posting=?",(posting,))
 
 
@@ -513,8 +549,7 @@ def fill_details(storage, limit=32, terms=None, posting=None):
             if item:
                 db.execute("UPDATE openings SET requirement=?,summary=?,min_pay=?,max_pay=? WHERE posting=?",
                            (*item[5:],row["posting"]))
-                db.executemany("INSERT OR IGNORE INTO posting_skills VALUES(?,?)",
-                               ((row["posting"],skill) for skill in matches(terms,re.sub("<[^>]+>"," ",unescape(row["source"])))))
+                index_signals(db,row["posting"],posting_signals(row["source"],terms))
         db.execute("DELETE FROM posting_details WHERE checked<?", (cutoff,))
     return len(missing)
 
@@ -541,7 +576,7 @@ def requirements(storage, posting):
 
 
 def drop_listings(db,board):
-    for table in ("listing_info","posting_skills"):
+    for table in ("listing_info","posting_skills","posting_invites"):
         db.execute(f"DELETE FROM {table} WHERE posting IN (SELECT posting FROM openings WHERE board=?)",(board,))
     db.execute("DELETE FROM openings WHERE board=?", (board,))
 
@@ -606,7 +641,7 @@ def refresh(storage):
     def update(kind):
         for board in pending[kind]:
             try:
-                skills,items = fetch((kind,board),terms)
+                signals,items = fetch((kind,board),terms)
             except READ_FAILURES as error:
                 with storage.connect(write=True) as db:
                     stop = pause(db,kind,board,error)
@@ -624,8 +659,9 @@ def refresh(storage):
                                ((posting,board,*item[:9]) for posting,item in saved))
                 db.executemany("INSERT OR REPLACE INTO listing_info VALUES(?,?,?)",
                                ((posting,*item[9:]) for posting,item in saved if len(item)>9))
-                db.executemany("INSERT OR IGNORE INTO posting_skills VALUES(?,?)",
-                               ((posting,s) for posting,_ in saved for s in skills.get(posting,())))
+                for posting,_ in saved:
+                    if posting in signals:
+                        index_signals(db,posting,signals[posting])
         if kind == "smart":
             fill_details(storage,terms=terms)
 
@@ -637,7 +673,7 @@ def refresh(storage):
 
 
 def employer_keys(company, url):
-    yield re.sub(r"[\W_]+","",company.casefold())
+    yield company_key(company)
     if post := jobs.board_post(url):
         yield post[0]+"/"+post[1].casefold()
 
@@ -695,14 +731,23 @@ def available(db, scope=None, skills=(), source=None):
         listings = """SELECT *, '' AS requirement,'' AS summary,seen AS checked,NULL AS form_code FROM catalog"""
     hits = rows(db,f"""SELECT o.*, (SELECT reason FROM employer_pauses h WHERE h.company=o.company) AS pause
         FROM ({listings}) o WHERE NOT EXISTS (SELECT 1 FROM jobs j WHERE j.posting=o.posting)
-          AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.company=o.company COLLATE NOCASE
-            AND j.title=o.title COLLATE NOCASE AND j.location=o.location COLLATE NOCASE)
         ORDER BY o.posted DESC,o.company,o.title""")
     if scope=="india":
         hits = [hit for hit in hits if INDIA.search(hit["location"])]
     elif scope=="remote":
         hits = [hit for hit in hits if GLOBAL.search(hit["location"]+" "+hit["title"])]
-    tracked = {k for r in db.execute("SELECT url FROM jobs") for k in jobs.listing_keys(r[0])}
+    # A lead board may punctuate locations differently. Keep the employer link if only the lead is saved.
+    def label(row, mirror):
+        location = row["location"].casefold()
+        if mirror:
+            location = tuple(re.findall(r"\w+",location))
+        return row["company"].casefold(),row["title"].casefold(),location
+    tracked, known = set(),set()
+    for row in db.execute("SELECT company,title,location,url FROM jobs"):
+        tracked.update(jobs.listing_keys(row["url"]))
+        known.add(label(row,True))
+        if not jobs.lead_site(row["url"]):
+            known.add(label(row,False))
     unique = []
     terms = skill_pattern(skills)
     skill_names = {skill.casefold():skill for skill in skills}
@@ -713,7 +758,8 @@ def available(db, scope=None, skills=(), source=None):
                 indexed.setdefault(posting,set()).add(skill)
     for hit in hits:
         keys = jobs.listing_keys(hit["url"])
-        if not tracked.intersection(keys):
+        hit["discovery"] = bool(jobs.lead_site(hit["url"]))
+        if not tracked.intersection(keys) and label(hit,hit["discovery"]) not in known:
             tracked.update(keys)
             unique.append(hit)
     hits = unique
@@ -727,11 +773,12 @@ def available(db, scope=None, skills=(), source=None):
             recent[key] = submitted
     feeds = feed_status(db)
     limited = {f["board"] for f in feeds if f.get("reason")}
+    preferred = {company_key(c) for c in prefs["companies"]}
     for hit in hits:
+        hit["preferred"] = company_key(hit["company"]) in preferred
         code = hit.pop("form_code") or ""
         hit["saved"] = saved
         hit["requirement"] = job_requirement(hit["requirement"])
-        hit["discovery"] = bool(jobs.lead_site(hit["url"]))
         hit["sourcePaused"] = hit["board"] in limited
         hit["needsDetails"] = bool(not saved and hit["url"].startswith("https://jobs.smartrecruiters.com/")
                                    and not hit["requirement"] and not hit["summary"])
@@ -747,7 +794,7 @@ def available(db, scope=None, skills=(), source=None):
             hit["requirement"] = f"{amount} year{'s' if amount!=1 else ''} listed. Check the exact requirement on the posting."
     week = (day-timedelta(days=6)).isoformat()
     hits.sort(key=lambda h:(bool(h["pause"] or h["sourcePaused"]),h["below"],h["stretch"],not h["india"],
-                            bool(h["contacted"]),h["discovery"],h["posted"]<since,not h["priority"],
+                            bool(h["contacted"]),h["discovery"],h["posted"]<since,not h["preferred"],not h["priority"],
                             not (h["skills"] or h["ai"] or SOFTWARE.search(h["title"])),
                             h["posted"]<week,not h["skills"],not h["ai"],not h["level"],h["checkTenure"],
                             jobs.location_rank(h["location"]),-len(h["skills"]),not h["senior"]))

@@ -51,6 +51,11 @@ def queue(refresh, limit):
     if feed.get("source")=="saved":
         print("Showing saved listings only. Run queue --refresh to check live openings.")
         return
+    if refresh and state["available"]["cold"]:
+        report = orbit("people")
+        invitations = [p for p in report["people"] if p["draft"]]
+        for person in invitations[:min(limit,report["slots"])]:
+            print("Review invitation ·",person["company"],"·",person["name"],"·",person["source"])
     if not slots:
         return
     age = state["preferences"]["age"]
@@ -78,6 +83,23 @@ def queue(refresh, limit):
             break
 
 
+def scout(limit):
+    report = orbit("people")
+    leads = [p for p in report["people"] if not p["hold"]]
+    print(f'{len(leads)} leads to review · {len(report["people"])-len(leads)} on hold · {report["slots"]} cold email slots')
+    for p in leads[:limit]:
+        print("\n"+p["company"],"·",p["name"],"·",p["title"])
+        print(p["status"],"·",p["route"],"·",str(p["score"])+"/5","·",", ".join(p["factors"]))
+        print(p["source"])
+        if p["question"]:
+            print(p["question"])
+        if p["opening"]:
+            print(p["opening"])
+    print("\nTeams to research")
+    for team in report["teams"][:limit]:
+        print(team["company"],"·",team["title"],"·",team["location"],"·",team["url"])
+
+
 def questions(url):
     check = orbit("openings",dict(action="questions",posting=jobs.identity(url)))
     if check["issue"]:
@@ -101,8 +123,11 @@ def check_recipient(url, company, cold, recipient, page=None):
         raise ValueError("Verify the employer’s direct recruiting source.")
     keys = jobs.listing_keys(url)
     state = orbit("jobs")
-    if any(p["company"].casefold()==company.strip().casefold() for p in state["pauses"]):
+    key = jobs.company_key(company)
+    if any(jobs.company_key(p["company"])==key for p in state["pauses"]):
         raise ValueError("This employer is paused. Check Job boards.")
+    if cold and key in state["conversations"]:
+        raise ValueError("Use the existing conversation. Check Find people.")
     address = recipient.casefold()
     failed = {j["id"] for j in state["jobs"] if j["delivery"]=="Failed"}
     for event in state["events"]:
@@ -253,6 +278,7 @@ def main():
     search = commands.add_parser("queue")
     search.add_argument("--refresh",action="store_true")
     search.add_argument("--limit",type=int,default=10,choices=range(1,31))
+    commands.add_parser("scout",help="Rank hiring signals against local activity").add_argument("--limit",type=int,default=10,choices=range(1,31))
     commands.add_parser("questions").add_argument("role",help="Indexed Greenhouse posting URL")
     email = commands.add_parser("recipient",help="Check one proposed address locally. Read it from standard input.")
     email.add_argument("role",help="Direct posting or recruiting source URL")
@@ -273,6 +299,8 @@ def main():
     action = args.action
     if action=="queue":
         return queue(args.refresh,args.limit)
+    if action=="scout":
+        return scout(args.limit)
     if action=="questions":
         return questions(args.role)
     if action=="recipient":

@@ -37,6 +37,7 @@ def public_row(row):
             bare = key
             continue
         if not (key=="gh_jid" and value.isdecimal() or key=="board" and value==result["board"]
+                or key=="id" and link.hostname=="news.ycombinator.com" and link.path=="/item" and re.fullmatch("[0-9]+",value)
                 or key=="id" and link.path.endswith("/jobdetails") and re.fullmatch(r"[A-Z]+-\d+-[A-Z]\d+_[a-z]{2}",value)):
             raise ValueError("Review the public job URL parameters.")
         if key in query and query[key]!=value:

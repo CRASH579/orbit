@@ -38,6 +38,7 @@ export async function settings() {
         <label>Minimum pay (₹ LPA)<input name="floor" type="number" step="any" min="0" max="10000" required></label>
       </div>
       <label>Skills to match, separated by commas<input name="skills" autocomplete="off" maxlength="3100"></label>
+      <label>Priority employers, separated by commas<input name="companies" autocomplete="off" maxlength="12100"></label>
       <label class="check"><input name="stretch" type="checkbox"> Include stretch roles</label>
       <label class="check"><input name="fresh" type="checkbox"> Hide employers contacted in the last 30 days</label>
     </section>
@@ -65,7 +66,7 @@ export async function settings() {
     for (const [name,value] of Object.entries(prefs)) {
       const field=form.elements.namedItem(name);
       if (field.type==='checkbox') field.checked=value;
-      else field.value=name==='skills'?value.join(', '):name==='age'&&!value?'':value??'';
+      else field.value=Array.isArray(value)?value.join(', '):name==='age'&&!value?'':value??'';
     }
     const recheck=form.querySelector('#recheck');
     recheck.onclick=async()=>{
@@ -81,7 +82,8 @@ export async function settings() {
         applications:Number(fields.applications),cold:Number(fields.cold),targetPay:Number(fields.targetPay),
         currentPay:fields.currentPay?Number(fields.currentPay):null,
         age:Number(fields.age),fresh:!!fields.fresh,stretch:!!fields.stretch,startTracker:!!fields.startTracker,
-        skills:fields.skills.split(',').map(s=>s.trim()).filter(Boolean)});
+        skills:fields.skills.split(',').map(s=>s.trim()).filter(Boolean),
+        companies:fields.companies.split(',').map(s=>s.trim()).filter(Boolean)});
       dialog.close();
       window.dispatchEvent(new CustomEvent('orbit-settings',{detail:saved}));
       toast('Settings saved on this computer.');
