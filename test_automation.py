@@ -463,6 +463,44 @@ class Automation(unittest.TestCase):
         self.assertFalse(jobs.pipeline(self.db)["pauses"])
         self.assertTrue(self.change(self.add(GREENHOUSE+"2"),"reserve",owner="Daily")["owner"])
 
+    def test_portal_qualification_uncertainty_does_not_create_a_delivery_attempt(self):
+        day = study.today().isoformat()
+        cases = [
+            ("Not submitted. Experience unconfirmed.", "On hold"),
+            ("Experience unconfirmed. Not submitted.", "On hold"),
+            ("**Not yet submitted.** Eligibility unverified.", "On hold"),
+            ("Unsubmitted. Location uncertain.", "On hold"),
+            ("Form started. Not submitted. Eligibility unconfirmed.", "Form started"),
+            ("Not submitted. Applications have closed.", "Closed"),
+            ("Submission unconfirmed after clicking Submit.", "Check delivery"),
+            ("No receipt. Not submitted again.", "Check delivery"),
+            ("Not submitted again. Submission unconfirmed.", "Check delivery"),
+            ("Not submitted again.", "On hold"),
+            ("Submitted. Receipt confirmed.", "Applied"),
+        ]
+        for i,(note,expected) in enumerate(cases):
+            with self.subTest(note=note):
+                url = GREENHOUSE+str(i)
+                row = {"Employer":"Zscaler","Role":"Software Engineer II · Bangalore","Status":note+" [Posting]("+url+")"}
+                tracker.import_portal(self.db,row,day,{})
+                job = jobs.card(self.db,jobs.existing(self.db,url,"Application")["id"])
+                self.assertEqual(job["stage"],expected)
+                self.assertEqual(bool(job["blocked"]),expected in ("Applied","Check delivery"))
+        self.assertEqual(jobs.pipeline(self.db)["counts"]["applications"],1)
+
+    def test_cold_email_hold_and_an_uncertain_first_attempt_are_distinct(self):
+        for i,(note,expected) in enumerate((
+            ("Not yet sent. Team unverified.", "On hold"),
+            ("Delivery uncertain. Not sent again.", "Check delivery"),
+        )):
+            url = GREENHOUSE+str(i)
+            row = {"Employer and purpose":"Zscaler · Hiring inquiry","Location":"Bangalore",
+                   "Posting or recruiting source":"[Posting]("+url+")","Status and evidence":note}
+            tracker.import_outreach(self.db,row,"",study.today().isoformat(),{})
+            job = jobs.card(self.db,jobs.existing(self.db,url,"Cold email")["id"])
+            self.assertEqual(job["stage"],expected)
+        self.assertEqual(jobs.pipeline(self.db)["counts"]["cold"],0)
+
     def test_bounce_evidence_and_manual_recipient_check_are_idempotent(self):
         row = {"Employer and purpose":"Zscaler · Software Engineer II","Recipient":"hiring@example.org",
                "Posting or recruiting source":"[Posting]("+GREENHOUSE+")","Location":"Bangalore",

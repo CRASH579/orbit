@@ -9,6 +9,7 @@ from study import today
 LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 DAY = re.compile(r"\b(\d{1,2}) (January|February|March|April|May|June|July|August|September|October|November|December)(?: (20\d\d))?\b", re.I)
 EMAIL = re.compile(r"[\w.+%-]+@[\w.-]+\.\w+")
+UNSENT = re.compile(r"\b(?:not (?:yet )?(?:sent|submitted)|unsent|unsubmitted)\b(?P<again>\s+again\b)?", re.I)
 PLACE = re.compile(r"\b(?:Gurugram|Gurgaon|Delhi NCR|Noida|Delhi|NCR|Remote|Bengaluru|Bangalore|Mumbai|Hyderabad|Pune)\b", re.I)
 
 
@@ -100,6 +101,16 @@ def materials(db, row, job_id, day):
                    (job_id,day,row["Résumé"],row.get("Lead example","")))
 
 
+def pending_stage(status):
+    # "Not submitted again" leaves the outcome of the first attempt open.
+    hold = UNSENT.search(status)
+    if hold and not hold["again"]:
+        return "On hold"
+    if re.search(r"\b(no receipt|uncertain|unverified|unconfirmed|delivery[- ]delay(?:ed)?)\b", status, re.I):
+        return "Check delivery"
+    return "On hold" if hold else ""
+
+
 def import_portal(db, row, day, messages):
     status = row["Status"]
     urls = links(status)
@@ -111,19 +122,17 @@ def import_portal(db, row, day, messages):
     job_id = ensure_job(db, row["Employer"], title, location, opening)
     materials(db,row,job_id,day)
     status = re.split(r"\*\*\d{1,2} \w+(?: \d{4})? reconciliation:", status, maxsplit=1, flags=re.I)[0]
+    status = plain(status)
     if "applications have closed" in status.lower():
         stage = "Closed"
     elif status.startswith("Form started"):
         stage = "Form started"
-    elif re.search(r"\b(no receipt|uncertain|unverified|unconfirmed)\b", status, re.I):
-        stage = "Check delivery"
-    elif re.search(r"\b(unsubmitted|not submitted)\b", status, re.I):
-        stage = "On hold"
     else:
-        stage = "Applied" if re.search(r"\b(?:submitted|received|confirmed)\b", status, re.I) else "On hold"
+        applied = re.search(r"\b(?:submitted|received|confirmed)\b", status, re.I)
+        stage = pending_stage(status) or ("Applied" if applied else "On hold")
     proof = labeled.get("Receipt",urls[-1]) if row.get("Résumé") else urls[-1]
     _, subject, body = messages.get(row["Employer"], ("","","")) if row.get("Résumé") else ("","","")
-    event(db, job_id, day, stage, plain(status), proof, subject=subject,body=body)
+    event(db, job_id, day, stage, status, proof, subject=subject,body=body)
     if stage == "Applied":
         if labeled.get("Receipt"):
             db.execute("INSERT OR IGNORE INTO job_receipts VALUES (?,?,?,?)",
@@ -161,10 +170,11 @@ def import_outreach(db, row, heading, day, messages):
     materials(db,row,job_id,day)
     proof = links(status) if combined else []
     status = plain(status)
-    if re.search(r"\b(not sent|unsent|not submitted|unsubmitted)\b", status, re.I):
-        event(db, job_id, day, "On hold", status)
-    elif re.search(r"\b(uncertain|unverified|unconfirmed|delivery[- ]delay(?:ed)?)\b", status, re.I):
-        event(db, job_id, day, "Check delivery", status, proof[0] if proof else "", contact, subject, body)
+    pending = pending_stage(status)
+    if pending == "On hold":
+        event(db, job_id, day, pending, status)
+    elif pending:
+        event(db, job_id, day, pending, status, proof[0] if proof else "", contact, subject, body)
     elif re.search(r"\b(sent|emailed|failed|bounced|submitted)\b", status, re.I):
         event(db, job_id, day, "Emailed", f"{purpose} recorded in Gmail Sent.", proof[0] if proof else "",
               contact, subject, body)
