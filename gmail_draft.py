@@ -10,7 +10,7 @@ import time
 from urllib.parse import quote
 
 import jobs
-from mailer import EMAIL
+from mailer import EMAIL, check_attachment
 from study import now, today
 
 COMPOSE = "https://mail.google.com/mail/u/0/?view=cm&fs=1&tf=1"
@@ -104,6 +104,8 @@ class Composer:
             return (s["recipients"]==[draft["recipient"]] and s["subject"]==draft["subject"]
                     and re.sub(r"\n{3,}","\n\n",s["text"])==draft["body"].strip())
         self.wait_for(page,matches)
+        if "file_hash" in draft and hashlib.sha256(resume.read_bytes()).hexdigest()!=draft["file_hash"]:
+            raise ValueError("The résumé changed. Check the unsent Gmail draft before continuing.")
         act("upload","--selector",UPLOAD,"--files",str(resume))
         self.wait_for(page,lambda s:matches(s) and s["attachments"]==[resume.name] and not s["pending"],timeout=30)
 
@@ -123,10 +125,11 @@ class Composer:
             if jobs.reconcile(db,storage.tracker):
                 raise ValueError("Restore the application tracker before preparing an email.")
             draft, = jobs.prepare_batch(db,dict(drafts=data.get("drafts"),limit=1))
+            draft = dict(draft,file_hash=check_attachment(storage.tracker,resume,pdf))
             job = draft["id"]
             # A crash after opening the editor must not permit a second copy or a concurrent SMTP send.
             db.execute("INSERT INTO gmail_drafts VALUES(?,?,?,?,?,?)",
-                       (job,"",self.account,resume.name,hashlib.sha256(pdf).hexdigest(),now()))
+                       (job,"",self.account,resume.name,draft["file_hash"],now()))
             jobs.event(db,job,today().isoformat(),"Gmail draft","Check the draft in Orca before sending.",
                        "https://mail.google.com/mail/u/0/#search/"+quote("in:drafts to:"+draft["recipient"]),
                        recipient=draft["recipient"],origin="Gmail",event_id=jobs.digest("gmail:"+job+":"+str(draft["version"])))

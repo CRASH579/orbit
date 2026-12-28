@@ -1,6 +1,6 @@
 // Browser regression test. Use a private, empty tracker and never contact employers.
 const assert = require('node:assert/strict');
-const {spawn} = require('node:child_process');
+const {spawn,execFileSync} = require('node:child_process');
 const {mkdtempSync, rmSync} = require('node:fs');
 const {tmpdir} = require('node:os');
 const {join} = require('node:path');
@@ -12,19 +12,46 @@ test('Find, track, draft and review outcomes in Orbit Jobs', async t=>{
   const app=spawn('.venv/bin/python',['-B','-c',`
 from pathlib import Path
 import sys
-from application_server import make_server
+from application_server import make_server, openings, candidate, employers
 from study import now, today
 folder = Path(sys.argv[1])
 tracker = folder / "tracker.md"
 tracker.touch()
 with make_server(0, folder, tracker=tracker) as server:
+    def questions(url):
+        if url=="https://api.smartrecruiters.com/v1/companies/SopraSteria1/postings/744000167367239":
+            return {"id":"744000167367239","jobAd":{"sections":{"qualifications":{
+                "text":"8–9 years of overall software development experience."}}}}
+        assert url=="https://boards-api.greenhouse.io/v1/boards/mongodb/jobs/8415284?questions=true"
+        return {"id":8415284,"questions":[{"label":"First Name","required":True},
+                {"label":"Resume","required":True,"fields":[{"type":"input_file"}]},
+                {"label":"Portfolio &lt;script&gt;","required":False}],
+                "data_compliance":[{"requires_consent":True}]}
+    openings.read = questions
+    openings.BOARDS = {"greenhouse":["mongodb"],"smart":["SopraSteria1"]}
+    candidate.contact = lambda folder,tracker: {"first name":"PrivateGivenName"}
     server.gmail.setup = lambda: {"sender":"personal@example.org", "resume":"résumé.pdf"}
     with server.storage.connect(write=True) as db:
+        employers.replace(db,"a"*40,[
+            ("https://job-boards.greenhouse.io/razorpaysoftwareprivatelimited","Razorpay","greenhouse",
+             "razorpaysoftwareprivatelimited","greenhouse",0,"test","razorpay razorpaysoftwareprivatelimited"),
+            ("https://visa.wd5.myworkdayjobs.com/en-US/VisaCareers","Visa","workday","visa","",0,"test","visa")])
         db.execute("INSERT INTO feeds VALUES ('mongodb',?,1,2)", (now(),))
-        for city, code in [('Gurugram',8221290),('Bengaluru',8221291)]:
+        db.execute("INSERT INTO feeds VALUES ('SopraSteria1',?,1,1)",(now(),))
+        target = "https://jobs.smartrecruiters.com/SopraSteria1/744000167367239"
+        db.execute("INSERT INTO openings VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                   (target,'SopraSteria1','Sopra Steria','Full Stack Developer (Python, AWS & React)',
+                    'Bengaluru',target,today().isoformat(),'','',None,None))
+        for city, code in [('Gurugram',8221290),('Bengaluru',8415284)]:
             url = f"https://www.mongodb.com/careers/jobs/{code}"
             db.execute("INSERT INTO openings VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                        (url,'mongodb','MongoDB','Software Engineer 3',city,url,today().isoformat(),
+                        '3 years of experience','Build cloud tools',None,None))
+        db.execute("INSERT INTO listing_info VALUES(?, '8415284',NULL)",(url,))
+        for title,place,code in [('SDE II','Remote · Worldwide',12345),('AI Engineer','New York',67890)]:
+            role=f"https://www.mongodb.com/careers/jobs/{code}"
+            db.execute("INSERT INTO openings VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       (role,'mongodb','MongoDB',title,place,role,today().isoformat(),
                         '3 years of experience','Build cloud tools',None,None))
     print(server.server_port, flush=True)
     server.serve_forever()
@@ -46,7 +73,8 @@ with make_server(0, folder, tracker=tracker) as server:
     const req=route.request();
     const path=new URL(req.url()).pathname;
     if (!req.url().startsWith(host+'/') || req.method()==='POST' && path!=='/api/jobs' &&
-        !(path==='/api/openings' && req.postDataJSON().action==='shortlist')) {
+        !(path==='/api/employers' && ['follow','unfollow'].includes(req.postDataJSON().action)) &&
+        !(path==='/api/openings' && ['shortlist','questions','requirements'].includes(req.postDataJSON().action))) {
       errors.push('Unexpected request '+req.url());
       return route.abort();
     }
@@ -60,15 +88,100 @@ with make_server(0, folder, tracker=tracker) as server:
   assert.equal(await page.locator('body').evaluate(el=>getComputedStyle(el).colorScheme),'dark');
   assert.equal(await page.locator('#add-job').evaluate(el=>getComputedStyle(el).borderRadius),'0px');
   await click('#find-jobs');
+  await search('Sopra Steria');
+  await click('[data-requirements]');
+  await page.locator('#dialog').filter({hasText:'8–9 years'}).waitFor();
+  await click('#dialog [data-close]');
+  await click('#clear-jobs');
+  await click('#more-filters');
+  await click('[name=stretch]');
+  await search('Sopra Steria');
+  await page.locator('.role-head').filter({hasText:'Stretch'}).waitFor();
+  assert.equal(await page.locator('[data-requirements]').count(),0);
+  await search('');
+  await click('[name=stretch]');
+  await page.selectOption('[name=scope]','remote');
+  await page.locator('.role-head h2').filter({hasText:'SDE II'}).waitFor();
+  assert.match(await page.locator('.role-head').innerText(),/Check location eligibility/);
+  await page.selectOption('[name=scope]','world');
+  await search('New York');
+  await page.locator('.role-head h2').filter({hasText:'AI Engineer'}).waitFor();
+  await page.selectOption('[name=scope]','india');
+  await page.locator('#clear-jobs').waitFor();
+  await click('#clear-jobs');
+  await page.selectOption('[name=focus]','level');
+  await page.locator('.alternative').waitFor();
+  await click('#more-filters');
   await search('MongoDB cloud');
   await page.locator('.alternative').waitFor();
   await page.selectOption('#area-filter','Bengaluru');
   assert.equal(await page.locator('.alternative').count(),0);
+  await click('[data-form-check]');
+  await page.locator('#dialog .form-fields').first().waitFor();
+  assert.match(await page.locator('#dialog').innerText(),/Required · 3/);
+  assert.match(await page.locator('#dialog').innerText(),/Contact matches · First Name/);
+  assert.match(await page.locator('#dialog').innerText(),/Review · 2/);
+  assert.doesNotMatch(await page.locator('#dialog').innerText(),/PrivateGivenName/);
+  await click('#dialog summary');
+  assert.match(await page.locator('#dialog').innerText(),/Portfolio <script>/);
+  assert.equal(await page.locator('#dialog script').count(),0);
+  await click('#dialog [data-close]');
   await click('[data-save-role]');
   await page.locator('#record').waitFor();
   assert.equal(await page.getAttribute('[data-view=applications]','aria-pressed'),'true');
   assert.match(await page.locator('.role-facts').innerText(),/Bengaluru/);
-  assert.equal(await page.locator('.role-actions a.primary').getAttribute('href'),'https://www.mongodb.com/careers/jobs/8221291');
+  assert.equal(await page.locator('.role-actions a.primary').getAttribute('href'),'https://www.mongodb.com/careers/jobs/8415284');
+  await click('[data-form-check]');
+  await page.locator('#dialog .form-fields').first().waitFor();
+  assert.match(await page.locator('#dialog').innerText(),/Review · 2/);
+  await click('#dialog [data-close]');
+  await click('#boards');
+  const directory=page.locator('#directory-search');
+  const originalSources=await page.locator('#scan-sources').innerText();
+  await directory.fill('Razorpay');
+  await page.getByRole('button',{name:'Add to scans'}).click();
+  await page.locator('#scan-sources .sources').filter({hasText:'razorpaysoftwareprivatelimited · next refresh'}).waitFor();
+  await directory.fill('');
+  await page.getByRole('button',{name:'Remove from scans'}).click();
+  await page.locator('#scan-sources .sources').filter({hasText:'razorpaysoftwareprivatelimited'}).waitFor({state:'hidden'});
+  assert.equal(await page.locator('#scan-sources').innerText(),originalSources);
+  await directory.fill('Visa');
+  await page.locator('#directory-results').filter({hasText:'Open manually'}).waitFor();
+  assert.equal(await page.locator('#directory-results button').count(),0);
+  assert.match(await page.locator('#directory-results a').getAttribute('href'),/myworkdayjobs\.com/);
+  await directory.fill('');
+  await click('#dialog details summary');
+  await fill('company','MongoDB');
+  await fill('detail','Check the employer submission limit');
+  await click('#pause-employer button');
+  await page.locator('[data-resume-employer]').waitFor();
+  assert.equal(await page.locator('#reserve-form').count(),0);
+  assert.equal(await page.locator('[data-form-check]').count(),0);
+  page.once('dialog',d=>d.accept());
+  await click('[data-resume-employer]');
+  await page.locator('#reserve-form').waitFor();
+  await click('#dialog [data-close]');
+  await click('#reserve-form');
+  await page.locator('#release-form').waitFor();
+  assert.equal(await page.locator('#draft-email').count(),0);
+  assert.match(await page.locator('#targets').innerText(),/Applications\s*0\s*\//);
+  page.once('dialog',d=>d.accept());
+  await click('#release-form');
+  await page.locator('#reserve-form').waitFor();
+  await click('#record');
+  await page.selectOption('#outcome-form [name=stage]','On hold');
+  await page.selectOption('#outcome-form [name=reason]','Human verification');
+  await fill('detail','Candidate must finish verification.');
+  await click('#outcome-form button');
+  await page.locator('.pay-warning').filter({hasText:'Human verification'}).waitFor();
+  await page.selectOption('#job-filter','hold/Human verification');
+  assert.equal(await page.locator('.job-row').count(),1);
+  assert.match(await page.locator('.job-row').innerText(),/MongoDB/);
+  await page.selectOption('#job-filter','');
+  await search('MongoDB');
+  assert.equal(await page.locator('#reserve-form').count(),0);
+  assert.equal(await page.locator('#draft-email').count(),0);
+  await click('[data-section=Overview]');
   await click('#edit-notes');
   await fill('private_note','Discuss backup consistency');
   await click('#edit-role button');
@@ -126,4 +239,28 @@ with make_server(0, folder, tracker=tracker) as server:
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollHeight),568);
   assert.deepEqual(errors,[]);
+});
+
+test('The form reader ignores hidden controls and flags challenges without reading answers',async t=>{
+  const expression=execFileSync('.venv/bin/python',['-B','-c','import portal; print(portal.INSPECT)'],{encoding:'utf8'});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.setContent(`<form>
+    <label>First Name *<input id="first" required></label>
+    <label>Email<input type="email" required value="private@example.org"></label>
+    <label>Consent <input type="checkbox" required></label>
+    <input type="hidden" value="secret">
+    <input style="display:none" name="invisible">
+    <div class="g-recaptcha" hidden>Verification</div>
+  </form>`);
+  const read=async()=>JSON.parse(await page.evaluate(expression));
+  const state=await read();
+  assert.doesNotMatch(JSON.stringify(state),/secret|private@example/);
+  assert.equal(state.challenge,false);
+  assert.equal(state.fields.length,3);
+  assert.equal(state.fields[0].label,'First Name *');
+  assert.deepEqual(state.fields.map(f=>f.empty),[true,false,true]);
+  await page.locator('.g-recaptcha').evaluate(el=>el.hidden=false);
+  assert.equal((await read()).challenge,true);
 });

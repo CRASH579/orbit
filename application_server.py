@@ -16,10 +16,12 @@ import threading
 from urllib.parse import urlsplit, parse_qs
 
 import assist
+import candidate
+import employers
 import gmail_draft
 import jobs
 import openings
-from mailer import Mailer, send_batch
+from mailer import Mailer, check_attachment, send_batch
 import study
 
 
@@ -246,9 +248,16 @@ class Handler(BaseHTTPRequestHandler):
                 remaining -= len(chunk)
 
     def api_get(self, path, params):
-        if path == "/api/openings":
+        if path == "/api/employers":
             with self.server.storage.connect() as db:
-                return openings.available(db)
+                result = employers.search(db,params.get("q",""),openings.sources(db))
+                if "q" not in params:
+                    result["feeds"] = openings.feed_status(db)
+                return result
+        if path == "/api/openings":
+            skills = candidate.skills(self.server.storage)
+            with self.server.storage.connect() as db:
+                return openings.available(db,params.get("scope","india"),skills)
         if path == "/api/assist":
             thread = params.get("thread")
             with self.server.storage.connect() as db:
@@ -270,7 +279,15 @@ class Handler(BaseHTTPRequestHandler):
         with storage.connect(write=path in ("/api/home", "/api/jobs")) as db:
             if path in ("/api/home", "/api/jobs"):
                 warning = jobs.reconcile(db, storage.tracker)
+                if path=="/api/jobs" and "card" in params:
+                    job = jobs.card(db,params["card"])
+                    fields = ("id","url","purpose","version","blocked","payHold","pause","owner","pending","stage")
+                    return dict(warning=warning,**{key:job[key] for key in fields})
                 result = summary(db) if path == "/api/home" else jobs.pipeline(db, params.get("day"))
+                if path=="/api/jobs":
+                    forms = openings.saved_forms(db)
+                    for job in result["jobs"]:
+                        job["form"] = job["posting"] in forms and not job["discovery"] and not job["pause"]
                 result.update(warning=warning, edition=storage.edition)
                 return result
             if path == "/api/lesson":
@@ -342,6 +359,7 @@ class Handler(BaseHTTPRequestHandler):
                 drafts = jobs.prepare_batch(db, data)
                 mailer = self.server.mailer
                 attachment = mailer.prepare()
+                check_attachment(self.server.storage.tracker,mailer.resume,attachment)
                 results = send_batch(self.server.ledger, lambda draft: mailer.deliver(draft, attachment),
                                      drafts, data["limit"])
                 jobs.record_results(db, drafts, results)
@@ -369,20 +387,41 @@ class Handler(BaseHTTPRequestHandler):
                     result = self.server.gmail.prepare(self.server.storage,payload)
             elif path == "/api/assist":
                 result = self.server.assistant.handle(self.server.storage, self.server.pages, payload)
-            elif path == "/api/openings" and payload.get("action") == "refresh":
+            elif path == "/api/employers":
                 with self.server.refresh_lock:
+                    result = openings.change_boards(self.server.storage,payload)
+            elif path == "/api/openings" and payload.get("action") == "requirements":
+                with self.server.refresh_lock:
+                    result = openings.requirements(self.server.storage,payload.get("posting"))
+            elif path == "/api/openings" and payload.get("action") == "questions":
+                with self.server.refresh_lock:
+                    result = openings.check_form(self.server.storage,payload.get("posting"))
+                candidate.mark_contacts(self.server.storage,result["fields"])
+            elif path == "/api/openings" and payload.get("action") == "refresh":
+                # Check freshness inside the lock, including when a form check finishes first.
+                with self.server.refresh_lock:
+                    with self.server.storage.connect(write=True) as db:
+                        jobs.reconcile(db,self.server.storage.tracker)
                     openings.refresh(self.server.storage)
+                skills = candidate.skills(self.server.storage)
                 with self.server.storage.connect() as db:
-                    result = openings.available(db)
+                    result = openings.available(db,payload.get("scope","india"),skills)
             else:
                 with self.server.storage.connect(write=True) as db:
                     if path == "/api/study":
                         result = study.save_study(db, payload)
-                    elif path == "/api/openings" and payload.get("action") == "shortlist":
-                        jobs.reconcile(db, self.server.storage.tracker)
-                        result = openings.shortlist(db,payload.get("posting"))
+                    elif path == "/api/openings" and payload.get("action") in ("shortlist","reserve"):
+                        warning = jobs.reconcile(db, self.server.storage.tracker)
+                        result = openings.shortlist(db,payload.get("posting"),payload["action"]=="reserve")
+                        if payload["action"]=="reserve":
+                            if warning:
+                                raise ValueError("Restore the private tracker before reserving a form.")
+                            result = jobs.save_job(db,dict(action="reserve",id=result["id"],
+                                                   version=result["version"],owner=payload.get("owner")))
                     elif path == "/api/jobs":
-                        jobs.reconcile(db, self.server.storage.tracker)
+                        warning = jobs.reconcile(db, self.server.storage.tracker)
+                        if warning and payload.get("action") in ("reserve","intent"):
+                            raise ValueError("Restore the private tracker before working on a form.")
                         result = jobs.save_job(db, payload)
                     elif path == "/api/migrate":
                         jobs.import_saved(db, payload, "Previous browser")

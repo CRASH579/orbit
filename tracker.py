@@ -3,7 +3,7 @@
 from datetime import datetime
 import re
 
-from jobs import digest, ensure_job, event, existing, identity, interview_info
+from jobs import digest, ensure_job, event, existing, interview_info
 from study import today
 
 LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
@@ -169,7 +169,9 @@ def import_outreach(db, row, heading, day, messages):
         event(db, job_id, day, "Emailed", f"{purpose} recorded in Gmail Sent.", proof[0] if proof else "",
               contact, subject, body)
         if re.search(r"\b(failed|bounced|excluded)\b", status, re.I):
-            event(db, job_id, day, "Failed", "Delivery failed. Excluded from the daily count.", proof[-1] if proof else "")
+            # Keep the original event ID when indexing more precise delivery evidence.
+            key = event(db, job_id, day, "Failed", "Delivery failed. Excluded from the daily count.", proof[-1] if proof else "")
+            db.execute("INSERT OR REPLACE INTO delivery_failures VALUES(?,?)",(key,status))
     elif status:
         event(db, job_id, day, "On hold", plain(status))
 
@@ -258,7 +260,7 @@ def dated_notes(db, contents, day):
         salary = re.match(r"^(.+?) publishes\s+₹\s*(\d+(?:\.\d+)?)\s*[–—-]\s*₹?\s*(\d+(?:\.\d+)?)\s+LPA\b", line, re.I)
         if salary:
             url = next(iter(links(line)), "")
-            match = db.execute("SELECT id FROM jobs WHERE posting=? AND purpose='Application'", (identity(url),)).fetchone() if url else None
+            match = existing(db,url,"Application") if url else None
             job = match[0] if match else one_job(db, salary[1], "Application")
             low, high = float(salary[2]), float(salary[3])
             if job and 0 < low <= high:

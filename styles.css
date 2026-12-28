@@ -479,6 +479,16 @@ main:has(.job-hub) { flex:1; min-height:0; padding:0; }
 .mail-copy .pre { border-top:1px solid var(--stroke); margin:18px 0; padding-top:18px; color:var(--light); }
 .alternative { padding:12px 0; border-bottom:1px solid var(--stroke); }
 .sources { display:grid; grid-template-columns:repeat(auto-fit,minmax(132px,1fr)); gap:6px; font-size:13px; color:var(--muted); margin-top:14px; }
+#directory .line { flex-wrap:wrap; gap:8px; }
+#directory .search { display:flex; align-items:center; gap:10px; }
+#directory .search input { width:100%; }
+#directory-results:empty { display:none; }
+#directory-results .board { padding:12px 0; }
+#directory-results .grow { min-width:min(175px,100%); }
+#directory-results a { font-size:13px; }
+.form-fields { padding-left:1.5em; margin:0; overflow-wrap:anywhere; }
+.form-fields li { padding:9px 0; border-bottom:1px solid var(--stroke); }
+.form-fields li::marker { color:var(--muted); }
 .job-dialog .draft-source .text-link { flex:none; }
 @container reader (max-width:500px) {
   #job-reader { --pad:17px; }
@@ -949,6 +959,9 @@ summary .ph { font-size:17px; vertical-align:-3px; }
   #add-job .short-label { display:inline; }
   #add-job { gap:4px; }
   #job-controls #more-filters { flex:0 0 auto; width:auto; min-width:40px; }
+  #feed-filters { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:6px; }
+  #feed-filters select { max-width:100%; padding:6px; min-height:34px; font-size:13px; }
+  #feed-filters .check { grid-column:1/-1; }
 }
 @container workspace (max-width:390px) {
   .job-goals { padding-inline:7px; gap:4px; }

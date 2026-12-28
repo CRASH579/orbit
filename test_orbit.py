@@ -305,6 +305,8 @@ Practice for [HackerRank]({posting})
             composer.resume=resume
             alternative=root/"backend.pdf"
             alternative.write_bytes(b"%PDF-backend")
+            source.write_text("".join(f"- `{p.name}` · {p.stat().st_size:,} bytes · SHA-256 `{hashlib.sha256(p.read_bytes()).hexdigest()}`\n"
+                                      for p in (resume,alternative)))
             composer.alternates=[alternative]
             self.assertEqual(composer.setup()["choices"],["resume.pdf","backend.pdf"])
             storage=server.Storage(root,INDEX,source)
@@ -339,7 +341,7 @@ Practice for [HackerRank]({posting})
                     second=draft(db)
                 with patch.object(composer,"write") as typed:
                     self.assertTrue(composer.prepare(storage,dict(second,resume="backend.pdf"))["prepared"])
-                    typed.assert_called_once_with("tab",second["drafts"][0],alternative)
+                    typed.assert_called_once_with("tab",dict(second["drafts"][0],file_hash=hashlib.sha256(alternative.read_bytes()).hexdigest()),alternative)
             with storage.connect(write=True) as db:
                 action=dict(action="stage",id=job,version=jobs.card(db,job)["version"],stage="Emailed",**details)
                 for link in ("https://mail.google.com/mail/u/0/#drafts/ExampleThreadID",
@@ -380,9 +382,9 @@ Practice for [HackerRank]({posting})
                 self.assertEqual(data["campaign"][key],[job])
             self.assertEqual(card["ctc"],31)
             self.assertEqual(data["campaign"]["channels"]["Portal"],
-                             dict(sent=1,replies=1,interviews=1,offers=1))
+                             dict(sent=1,failed=0,replies=1,interviews=1,offers=1))
             self.assertEqual(data["campaign"]["channels"]["Cold email"],
-                             dict(sent=1,replies=1,interviews=0,offers=0))
+                             dict(sent=1,failed=0,replies=1,interviews=0,offers=0))
             self.assertEqual(jobs.pipeline(db,"2026-12-14")["targets"],dict(applications=10,cold=5))
             self.assertEqual(jobs.pipeline(db,"2026-12-15")["targets"],dict(applications=30,cold=15))
 
@@ -477,11 +479,11 @@ Practice for [HackerRank]({posting})
         with (patch("openings.BOARDS",{"lever":["Paytm"],"smart":[]}),
               patch("openings.now",return_value="2026-12-15T14:52:10+05:30"),
               patch("openings.PARSER_MTIME",openings.datetime.fromisoformat("2026-12-15T14:52:00+05:30").timestamp()),
-              patch("openings.fetch",return_value=("Paytm",[result])) as fetch):
+              patch("openings.fetch",return_value=({},[result])) as fetch):
             openings.refresh(storage)
             self.assertEqual(openings.available(db)["openings"][0]["requirement"],result[5])
             openings.refresh(storage)
-            fetch.assert_called_once_with(("lever","Paytm"))
+            fetch.assert_called_once_with(("lever","Paytm"),None)
 
     def test_public_role_fallback_and_same_employer_history(self):
         db = self.db

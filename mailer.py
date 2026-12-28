@@ -3,6 +3,7 @@
 from contextlib import closing
 from email.message import EmailMessage
 from email.utils import make_msgid
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,16 @@ import ssl
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 EMAIL = re.compile(r"[A-Za-z0-9_.+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def check_attachment(tracker, path, document):
+    """Read the last approved file manifest in the private tracker, never a hash from a job page."""
+    fingerprint = hashlib.sha256(document).hexdigest()
+    manifest = dict(re.findall(r"^- \x60([^/\x60\n]+\.pdf)\x60 · [\d,]+ bytes · SHA-256 \x60([a-f0-9]{64})\x60\s*$",
+                               tracker.read_text(encoding="utf-8"),re.M))
+    if manifest.get(path.name)!=fingerprint:
+        raise ValueError("The résumé does not match the approved file in the private tracker. Check the PDF before continuing.")
+    return fingerprint
 
 
 def posting_key(value):

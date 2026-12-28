@@ -24,6 +24,23 @@ INTERVIEW_BY = "2027-01-15"
 HIRE_BY = "2027-02-15"
 TARGETS = {"applications":30, "cold":15}
 CHANNELS = {"Application":"applications", "Cold email":"cold"}
+FORM_SIGNALS = {
+    "Human verification":r"verify (?:that )?(?:you are|you're) (?:a )?human|not a (?:ro)?bot|human (?:verification|check)|verification challenge|security check|\b(?:re|h)?captcha\b|unusual (?:traffic|activity)|bot detected",
+    "Sign-in":r"sign[ -]?in (?:to (?:apply|continue)|required)|personal sign.in|signing in(?:to)? (?:or|with)|log[ -]?in (?:to (?:apply|continue)|required)|verification code|whatsapp verification|one.time (?:pass(?:code|word)|code)|two.factor authentication|(?:SSO|MFA) required|enter (?:your |the )?OTP",
+    "Site limit":r"access denied|too many requests|rate limit exceeded|temporarily blocked|application limit|automated (?:applications|access|tools) (?:are |is )?(?:not allowed|prohibited)",
+    "Closed posting":r"no longer (?:available|accepting applications)|position (?:is |has been )?(?:closed|filled)|job not found|listing .{1,60}does not exist|returned (?:404|410)\b|online applications are not activated",
+    "Assessment":r"(?:start|begin|take) (?:the |your )?(?:test|assessment|interview|coding challenge)|own assignment",
+    "No AI assistance":r"\b(?:no|without|(?:do|may|must|should) not use|without (?:the )?use of) (?:any )?(?:generative )?"
+                       r"(?:ai|artificial intelligence|chatgpt)\b(?! (?:experience|background|knowledge) (?:is )?required)"
+                       r"|\bai (?:tools?|assistance|use) (?:are |is )?(?:not (?:allowed|permitted)|prohibited|may not be used)",
+    "Candidate declaration":r"\bi (?:hereby )?(?:declare|attest|certify)\b|applicant certification|personally (?:filled|completed)|(?:must|may only) be completed by (?:the )?(?:candidate|applicant)"
+                            r"|\b(?:electronic|digital|applicant|candidate|your) signature\b|\b(?:type|typing|enter) your (?:full |legal )?name (?:as|to sign)\b",
+    "Consent":r"\bi (?:hereby )?(?:agree|consent|acknowledge|accept the terms)\b|(?:personal|candidate) consent|personal data (?:agreement|processing notice)|permission to process and retain"
+              r"|\b(?:indicate|confirm|signify) your (?:agreement|consent|acceptance)\b|\b(?:sign|accept|review) (?:the |our |this )?(?:NDA|non.disclosure agreement)\b",
+    "File upload":r"upload failed|file (?:is )?too large|unsupported file (?:type|format)",
+}
+FORM_STOPS = (*FORM_SIGNALS,"Missing answer","Form error","Location or pay","Duplicate")
+LEAD_SITES = {"remotive.com":"Remotive","himalayas.app":"Himalayas","jobicy.com":"Jobicy"}
 JOB_TABLES = """
 CREATE TABLE IF NOT EXISTS jobs(
     id TEXT PRIMARY KEY, posting TEXT, company TEXT, title TEXT, location TEXT, url TEXT, purpose TEXT,
@@ -60,6 +77,18 @@ CREATE TABLE IF NOT EXISTS application_materials(
 CREATE TABLE IF NOT EXISTS gmail_drafts(
     job TEXT PRIMARY KEY, page TEXT, sender TEXT, resume TEXT, sha256 TEXT, created TEXT
 );
+CREATE TABLE IF NOT EXISTS portal_claims(
+    job TEXT PRIMARY KEY REFERENCES jobs(id), owner TEXT NOT NULL, claimed TEXT NOT NULL, pending TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS form_stops(
+    event_id TEXT PRIMARY KEY REFERENCES job_events(id), reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS delivery_failures(
+    event_id TEXT PRIMARY KEY REFERENCES job_events(id), evidence TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS employer_pauses(
+    company TEXT PRIMARY KEY COLLATE NOCASE, reason TEXT NOT NULL, review_on TEXT NOT NULL, changed TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS drafts(
     job TEXT PRIMARY KEY, recipient TEXT, subject TEXT, body TEXT, verified INTEGER, updated TEXT
 );
@@ -85,17 +114,61 @@ def identity(url):
     return re.sub(r"(?:/application|/confirmation|#app)$", "", canonical)
 
 
+def lead_site(url):
+    return LEAD_SITES.get((urlsplit(url).hostname or "").removeprefix("www."))
+
+
+def board_post(url):
+    """Return a public provider, account and requisition. Never use a supplied host as a feed."""
+    address = urlsplit(url)
+    if address.scheme != "https" or address.netloc.lower() != address.hostname:
+        return
+    path = address.path.strip("/").split("/")
+    if len(path) < 2 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", path[0]):
+        return
+    tenant, *parts = path
+    host = address.hostname
+    if host in ("boards.greenhouse.io", "job-boards.greenhouse.io"):
+        if len(parts) == 2 and parts[0] == "jobs" and parts[1].isdecimal():
+            return "greenhouse", tenant, parts[1]
+    if host == "jobs.smartrecruiters.com":
+        code = parts[0].split("-",1)[0]
+        if len(parts) == 1 and code.isdecimal():
+            return "smart", tenant, code
+    if host in ("jobs.lever.co", "jobs.ashbyhq.com"):
+        if (parts[1:] in ([], ["apply"], ["application"], ["confirmation"])
+                and re.fullmatch(r"[a-zA-Z0-9_-]{3,100}",parts[0])):
+            return ("lever" if host == "jobs.lever.co" else "ashby"), tenant, parts[0]
+    if (account := re.fullmatch(r"([a-z0-9][a-z0-9-]{0,61}[a-z0-9])\.recruitee\.com",host)):
+        if (tenant=="o" and parts[1:] in ([],["c","new"])
+                and re.fullmatch(r"[a-zA-Z0-9_-]{1,200}",parts[0])):
+            return "recruitee",account[1],parts[0]
+
+
 def listing_key(url):
     """Compare employer redirects without changing existing ledger or job IDs."""
     canonical = identity(url)
     parsed = urlsplit(canonical)
     host = parsed.hostname.removeprefix("www.")
     query = parse_qs(parsed.query)
-    if host == "linkedin.com":
+    if board := board_post(canonical):
+        kind, tenant, code = board
+        return kind, tenant.casefold(), code
+    if host == "linkedin.com" or host.endswith(".linkedin.com"):
         job = re.search(r"/jobs/view/(?:[^/]+-)?(\d+)$", parsed.path)
         code = job[1] if job else query.get("currentJobId", [""])[0]
         if code.isdigit():
-            return host, code
+            return "linkedin.com", code
+    if host.endswith(".myworkdayjobs.com"):
+        job = re.search(r"/job/(?:[^/]+/)*[^/]+_([A-Za-z0-9-]+)(?:/apply)?$",parsed.path)
+        if job:
+            return host, job[1]
+    if host == "apply.workable.com":
+        if job := re.fullmatch(r"/([^/]+)/j/([A-Za-z0-9]+)(?:/apply)?",parsed.path):
+            return host, job[1].casefold(), job[2]
+    if host in ("amazon.jobs","atoz.amazon","google.com","apply.careers.microsoft.com","careers.americanexpress.com","wellfound.com"):
+        if job := re.search(r"/(?:jobs|jobs/results|job)/(\d{6,})(?:[-/]|$)",parsed.path):
+            return ("amazon.jobs" if host=="atoz.amazon" else host),job[1]
     code = query.get("gh_jid", [""])[0]
     if code.isdigit():
         return host, code
@@ -104,14 +177,24 @@ def listing_key(url):
     return canonical
 
 
+def listing_keys(url):
+    key = listing_key(url)
+    keys = {key}
+    # A branded careers page may link to the same account's hosted Greenhouse form.
+    if isinstance(key,tuple) and len(key)==2 and ("gh_jid=" in url or "/careers/jobs/" in url):
+        tenant = key[0].removeprefix("careers.").removeprefix("jobs.").split(".")[0]
+        keys.add(("greenhouse",tenant,key[1]))
+    return keys
+
+
 def existing(db, url, purpose):
     direct = db.execute("SELECT id FROM jobs WHERE posting=? AND purpose=?", (identity(url),purpose)).fetchone()
     if direct:
         return direct
-    key = listing_key(url)
-    if isinstance(key, tuple):
+    keys = listing_keys(url)
+    if any(isinstance(key,tuple) for key in keys):
         return next((row for row in db.execute("SELECT id,url FROM jobs WHERE purpose=?", (purpose,))
-                     if listing_key(row["url"]) == key), None)
+                     if keys.intersection(listing_keys(row["url"]))), None)
 
 
 def ensure_job(db, company, title, location, url, purpose="Application", note="", contact=""):
@@ -145,6 +228,8 @@ def event(db, job_id, day, stage, detail, link="", recipient="", subject="", bod
                           (key, job_id, day, stage, detail, link, recipient, subject, body, origin, now()))
     if not inserted.rowcount:
         return key
+    if stage not in ("Shortlisted","Form started"):
+        db.execute("DELETE FROM portal_claims WHERE job=?", (job_id,))
     submitted = day if stage in ("Emailed", "Applied") else ""
     # A late acknowledgement belongs in the timeline without displacing a reply or interview.
     db.execute("""UPDATE jobs SET stage=CASE WHEN ? AND stage IN
@@ -201,7 +286,7 @@ def reconcile(db, tracker_path=TRACKER):
     if not tracker_path.is_file():
         return "The private tracker is missing. Showing the last imported records."
     contents = tracker_path.read_text(encoding="utf-8")
-    fingerprint = digest("receipts-and-practice\n" + contents)
+    fingerprint = digest("delivery-evidence\n" + contents)
     if not db.execute("SELECT 1 FROM imports WHERE source='Tracker' AND fingerprint=?", (fingerprint,)).fetchone():
         ingest(db, contents)
         db.execute("INSERT OR REPLACE INTO imports VALUES('Tracker',?)", (fingerprint,))
@@ -210,6 +295,10 @@ def reconcile(db, tracker_path=TRACKER):
 
 def held_for_pay(job):
     return job["max_pay"] is not None and job["max_pay"] < PAY_FLOOR and not job["pay_reviewed"]
+
+
+def form_signal(text):
+    return next((reason for reason,pattern in FORM_SIGNALS.items() if re.search(pattern,text,re.I)),None)
 
 
 def location_rank(location):
@@ -222,12 +311,21 @@ def location_rank(location):
 def job_card(row):
     job = dict(row)
     job["payHold"] = held_for_pay(job)
-    job["ready"] = bool(job["verified"] and not job["payHold"] and not job["composed"] and job["stage"] == "Ready to apply"
+    job["discovery"] = lead_site(job["url"])
+    # Group older notes for review only. Never turn an inferred label into an employer pause or an answer.
+    if job["stage"]=="On hold":
+        job["holdReason"] = job["stop"] or ("Location or pay" if job["payHold"] else
+                                             form_signal(job["last_detail"] or "") or "Review details")
+    job["ready"] = bool(job["verified"] and not job["payHold"] and not job["composed"] and not job["owner"]
+                        and not job["pause"] and not job["discovery"] and job["stage"] == "Ready to apply"
                         and not job["submitted"] and not job["blocked"] and not job["priorContact"])
     return job
 
 
-JOB_QUERY = """SELECT j.*,d.recipient,d.subject,d.body,d.verified,o.ctc,
+JOB_QUERY = """SELECT j.*,d.recipient,d.subject,d.body,d.verified,o.ctc,p.owner,p.claimed,p.pending,
+               (SELECT reason FROM employer_pauses h WHERE h.company=j.company) AS pause,
+               (SELECT s.reason FROM job_events e LEFT JOIN form_stops s ON e.id=s.event_id
+                  WHERE e.job=j.id AND e.stage=j.stage ORDER BY e.day DESC,e.rowid DESC LIMIT 1) AS stop,
                EXISTS(SELECT 1 FROM gmail_drafts g WHERE g.job=j.id) AS composed,
                EXISTS(SELECT 1 FROM job_events e WHERE d.recipient!='' AND e.job!=j.id
                       AND (e.recipient=d.recipient COLLATE NOCASE OR
@@ -239,9 +337,11 @@ JOB_QUERY = """SELECT j.*,d.recipient,d.subject,d.body,d.verified,o.ctc,
                (SELECT stage FROM job_events e WHERE e.job=j.id AND e.stage IN
                       ('Check delivery','Emailed','Applied','Replied','Interview','Offer','Failed')
                       ORDER BY e.day DESC,e.rowid DESC LIMIT 1) AS delivery,
-               (SELECT detail FROM job_events e WHERE e.job=j.id AND e.stage=j.stage
+               (SELECT coalesce(f.evidence,e.detail) FROM job_events e LEFT JOIN delivery_failures f ON f.event_id=e.id
+                  WHERE e.job=j.id AND e.stage=j.stage
                   ORDER BY e.day DESC,e.rowid DESC LIMIT 1) AS last_detail
-               FROM jobs j LEFT JOIN drafts d ON j.id=d.job LEFT JOIN offers o ON o.job=j.id"""
+               FROM jobs j LEFT JOIN drafts d ON j.id=d.job LEFT JOIN offers o ON o.job=j.id
+               LEFT JOIN portal_claims p ON p.job=j.id"""
 
 
 def card(db, job_id):
@@ -258,6 +358,14 @@ def action_for(job, day):
         return (0, "Review offer and compensation")
     if job["stage"] == "Interview":
         return (0, "Prepare for the interview")
+    if job["pending"]:
+        return (1, "Check submission before any retry")
+    if job["owner"]:
+        return (3, "Reserved for personal review" if job["owner"]=="Personal review" else "Reserved by another run")
+    if job.get("holdReason") and job["holdReason"]!="Review details":
+        return (4, job["holdReason"])
+    if job["pause"] and not job["blocked"]:
+        return (6, "Employer paused")
     if job["delivery"] == "Check delivery":
         return (3, "Verify delivery before retrying")
     if job["delivery"] == "Failed":
@@ -284,7 +392,7 @@ def action_for(job, day):
     if job["stage"] == "Drafting":
         return (7, "Finish the draft")
     if job["stage"] == "Shortlisted":
-        return (9, "Review the opening")
+        return (9, "Verify the employer link" if job["discovery"] else "Review the opening")
     return None
 
 
@@ -311,7 +419,7 @@ def outcomes(jobs, history, current):
             if item.get("resume"):
                 materials[item["job"],item["day"]] = item["resume"]
     def empty():
-        return dict(sent=0, replies=0, interviews=0, offers=0)
+        return dict(sent=0, failed=0, replies=0, interviews=0, offers=0)
     channels = {key:empty() for key in ("Portal", "Application email", "Cold email")}
     resumes = {}
     since = (date.fromisoformat(current) - timedelta(days=29)).isoformat()
@@ -328,10 +436,13 @@ def outcomes(jobs, history, current):
         name = "Cold email" if job["purpose"] == "Cold email" else (
             "Application email" if stages.get("Emailed")==job["submitted"] else "Portal")
         job["channel"] = name if job["submitted"] else ""
-        if not since <= job["submitted"] <= current or job["delivery"] in ("Failed","Check delivery"):
+        if not since <= job["submitted"] <= current or job["delivery"]=="Check delivery":
             continue
         resume = materials.get((job["id"],job["submitted"]), "Version unrecorded")
         for bucket in (channels[name],resumes.setdefault(resume,empty())):
+            if job["delivery"]=="Failed":
+                bucket["failed"] += 1
+                continue
             bucket["sent"] += 1
             bucket["replies"] += bool(stages.keys() & {"Replied","Interview","Offer","Accepted"})
             bucket["interviews"] += "Interview" in stages
@@ -354,9 +465,10 @@ def pipeline(db, day=None):
         if action:
             actions.append({"job": job["id"], "priority": action[0], "label": action[1]})
     actions.sort(key=lambda item: item["priority"])
-    activity = rows(db, """SELECT e.day,e.stage,e.job,e.detail,e.recipient,e.subject,e.body,e.origin,e.link,
+    activity = rows(db, """SELECT e.day,e.stage,e.job,coalesce(f.evidence,e.detail) AS detail,e.recipient,e.subject,e.body,e.origin,e.link,
                            m.resume,m.example,i.format,i.minutes,s.instruction
                            FROM job_events e LEFT JOIN interview_rounds i ON i.event_id=e.id
+                           LEFT JOIN delivery_failures f ON f.event_id=e.id
                            LEFT JOIN interview_steps s ON s.event_id=e.id
                            LEFT JOIN application_materials m ON m.job=e.job AND m.day=e.day
                            AND e.stage IN ('Applied','Emailed','Check delivery')
@@ -366,11 +478,11 @@ def pipeline(db, day=None):
     remaining = {k:max(0, n-actual[k]) for k,n in TARGETS.items()}
     available = remaining.copy()
     for job in jobs:
-        if job["composed"] and not job["blocked"]:
+        if (job["composed"] or job["owner"]) and not job["blocked"]:
             key = CHANNELS[job["purpose"]]
             available[key] = max(0,available[key]-1)
-    return dict(jobs=jobs, stages=STAGES, actions=actions, counts=daily_counts(jobs,day), date=current, events=activity,
-                available=available, selectedDay=day,
+    return dict(jobs=jobs, stages=STAGES, formStops=FORM_STOPS, actions=actions, counts=daily_counts(jobs,day), date=current, events=activity,
+                available=available, selectedDay=day, pauses=rows(db,"SELECT * FROM employer_pauses ORDER BY company"),
                 interviewFormats=INTERVIEW_FORMATS, answers=rows(db, "SELECT * FROM job_answers"),
                 targets=TARGETS if day>=GOAL_START else dict(applications=10,cold=5), remaining=remaining, campaign=campaign,
                 writing=rows(db, "SELECT job,heading,subject,body,link FROM writing ORDER BY rowid"),
@@ -401,8 +513,70 @@ def pay_fields(data):
     return values
 
 
+def portal_action(db, job, data):
+    """Reserve before entering data. Persist intent before a potentially irreversible click."""
+    owner = text_field(data.get("owner",""),90).strip()
+    if not owner or not owner.isprintable():
+        raise ValueError("Name the person or run reserving this application.")
+    action = data["action"]
+    key = job["id"]
+    if action=="release_form":
+        if job["owner"]!=owner or data.get("unsent") is not True:
+            raise ValueError("Verify the form was not submitted before releasing it.")
+        if job["pending"]:
+            raise ValueError("Record a confirmed submission or Check delivery before continuing.")
+        db.execute("DELETE FROM portal_claims WHERE job=?",(key,))
+    else:
+        if (job["purpose"]!="Application" or job["blocked"] or job["submitted"] or job["composed"] or job["pause"]
+                or job["stage"] not in ("Shortlisted","Form started") or job["payHold"] or job["pending"]):
+            raise ValueError("Check the prior attempt, salary or hold before starting another form.")
+        duplicate_guard(db,job)
+        if action=="reserve":
+            if job["owner"]:
+                raise ValueError("Another review already owns this form.")
+            if not pipeline(db)["available"]["applications"]:
+                raise ValueError("All application slots are used or reserved.")
+            db.execute("INSERT INTO portal_claims VALUES(?,?,?,'')",(key,owner,now()))
+        else:
+            if job["owner"]!=owner or data.get("reviewed") is not True:
+                raise ValueError("Only the current reviewer may confirm a checked form.")
+            state = pipeline(db)
+            reserved = sum(bool(j["owner"] or j["composed"]) and not j["blocked"]
+                           for j in state["jobs"] if j["purpose"]=="Application")
+            if reserved>state["remaining"]["applications"]:
+                raise ValueError("Reconcile the daily limit before proceeding.")
+            db.execute("UPDATE portal_claims SET pending=? WHERE job=?",(now(),key))
+    db.execute("UPDATE jobs SET version=version+1,updated=? WHERE id=?",(now(),key))
+
+
+def duplicate_guard(db, job):
+    keys = listing_keys(job["url"])
+    for other in db.execute("""SELECT j.url FROM jobs j WHERE j.id<>? AND (j.submitted<>'' OR
+        j.stage IN ('Form started','On hold','Check delivery','Failed','Gmail draft','Applied','Emailed')
+        OR EXISTS(SELECT 1 FROM portal_claims p WHERE p.job=j.id)
+        OR EXISTS(SELECT 1 FROM gmail_drafts g WHERE g.job=j.id))""",(job["id"],)):
+        if keys.intersection(listing_keys(other[0])):
+            raise ValueError("This posting already has a reservation, hold or previous attempt.")
+
+
 def save_job(db, data):
     action = data.get("action")
+    if action in ("pause_employer","resume_employer"):
+        company = text_field(data.get("company"),200).strip()
+        if not company:
+            raise ValueError("Enter the employer’s name.")
+        if action=="pause_employer":
+            detail = text_field(data.get("detail"),500).strip()
+            review = data.get("review_on") or ""
+            if not detail or (review and date.fromisoformat(review)<today()):
+                raise ValueError("Enter a reason and check the review date.")
+            if not db.execute("INSERT OR IGNORE INTO employer_pauses VALUES(?,?,?,?)",
+                              (company,detail,review,now())).rowcount:
+                raise ValueError("This employer already has a pause.")
+        elif not db.execute("DELETE FROM employer_pauses WHERE company=? AND changed=?",
+                             (company,data.get("changed"))).rowcount:
+            raise ValueError("The pause changed. Refresh the board list.")
+        return {"company":company,"paused":action=="pause_employer"}
     if action == "add":
         url = link_url(data.get("url"))
         company, title, location = [text_field(data.get(key), 200).strip() for key in ("company", "title", "location")]
@@ -419,8 +593,19 @@ def save_job(db, data):
     job = card(db, job_id)
     if job["version"] != data.get("version"):
         raise ValueError("This record changed. Reopen the role to see the latest activity.")
-    if action == "stage":
+    if job["discovery"] and action in ("reserve","intent","draft"):
+        raise ValueError("Save the employer’s direct posting before applying or drafting an email.")
+    if action in ("reserve","release_form","intent"):
+        portal_action(db,job,data)
+    elif action == "stage":
         stage = data.get("stage")
+        if job["pending"] and stage not in ("Applied","Check delivery","Failed"):
+            raise ValueError("Verify the portal outcome or record Check delivery first.")
+        if job["owner"] and stage=="Emailed":
+            raise ValueError("Resolve the portal reservation before recording a separate email.")
+        reason = data.get("reason","")
+        if reason and (stage!="On hold" or reason not in FORM_STOPS):
+            raise ValueError("Choose a valid reason for the application hold.")
         if stage in ("Ready to apply","Gmail draft"):
             raise ValueError("Verify an email draft before preparing it.")
         detail = text_field(data.get("detail", ""), 3000).strip()
@@ -443,6 +628,11 @@ def save_job(db, data):
             ctc = pay_fields({"min_pay":data["ctc"]})[0]
             db.execute("INSERT OR REPLACE INTO offers VALUES (?,?)",(job_id,ctc))
         key = event(db, job_id, day.isoformat(), stage, detail, link, origin="Dashboard", **message)
+        if reason:
+            db.execute("INSERT OR REPLACE INTO form_stops VALUES(?,?)",(key,reason))
+            if reason=="Site limit":
+                db.execute("INSERT OR IGNORE INTO employer_pauses VALUES(?,?,?,?)",
+                           (job["company"],detail or reason,"",now()))
         if stage == "Interview":
             interview_info(db, key, data.get("format"), data.get("minutes"))
         db.execute("UPDATE jobs SET follow_date='' WHERE id=?", (job_id,))
@@ -481,7 +671,7 @@ def save_job(db, data):
         event(db,job_id,today().isoformat(),"Drafting","Confirmed unsent and cleared the Gmail draft.",
               origin="Dashboard",event_id=digest(job_id+str(job["version"])))
     elif action == "draft":
-        if job["blocked"] or job["composed"] or job["stage"] in ("On hold", "Closed"):
+        if job["blocked"] or job["composed"] or job["owner"] or job["pause"] or job["stage"] in ("On hold", "Closed"):
             raise ValueError("This role has a hold or a previous attempt. Check the history.")
         draft = {key: text_field(data.get(key, "")).strip() for key in ("recipient", "subject", "body")}
         verified = data.get("verified") is True
@@ -510,8 +700,10 @@ def prepare_batch(db, data):
     for draft in requested[:limit]:
         checked_draft(draft)
         job = card(db, draft["id"])
-        if not job["ready"] or job["posting"] in seen or job["version"] != draft.get("version"):
+        keys = listing_keys(job["url"])
+        if not job["ready"] or keys.intersection(seen) or job["version"] != draft.get("version"):
             raise ValueError("One or more drafts changed or need review. Refresh the preview.")
+        duplicate_guard(db,job)
         if any(job[key] != draft.get(key) for key in ("url", "subject", "recipient", "body")):
             raise ValueError("Review the latest draft before sending.")
         address = draft["recipient"].casefold()
@@ -522,7 +714,7 @@ def prepare_batch(db, data):
         if not remaining[channel]:
             raise ValueError("The daily target for this channel is covered. Check any open Gmail drafts.")
         remaining[channel] -= 1
-        seen.add(job["posting"])
+        seen.update(keys)
         selected.append(draft)
     return selected
 
