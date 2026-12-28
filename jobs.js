@@ -115,12 +115,11 @@ function addJob(cold,afterSave) {
 }
 
 function outcomeForm(job,data) {
-  const initial=job.pending?'Check delivery':job.stage==='Gmail draft'?'Emailed':['Ready to apply','Shortlisted','Form started','Drafting'].includes(job.stage)?
-    job.purpose==='Cold email'?'Emailed':'Applied':job.stage;
+  const initial=job.pending?'Check delivery':'';
   const options=data.stages.filter(stage=>!['Ready to apply','Gmail draft'].includes(stage)).map(stage=>
     `<option ${initial===stage?'selected':''}>${stage}</option>`).join('');
   return `<form id="outcome-form" class="stack">
-    <div class="pair"><label>Stage<select name="stage">${options}</select></label>
+    <div class="pair"><label>Stage<select name="stage" required><option value="" disabled ${initial?'':'selected'}>Choose outcome</option>${options}</select></label>
     <label>Date<input type="date" name="day" value="${data.date}" max="${data.date}" required></label></div>
     <label id="hold-reason" hidden>Blocker<select name="reason"><option value="">Other</option>
       ${(data.formStops||[]).map(reason=>`<option ${reason===job.stop?'selected':''}>${esc(reason)}</option>`).join('')}</select></label>
@@ -286,7 +285,7 @@ function showBoards(data,directory,changed) {
     update.textContent=version?'Update directory':'Load directory';
     panel.querySelector('#directory-count').innerHTML=version?
       `${next.total.toLocaleString()} boards · ${next.scannable.toLocaleString()} supported for scans · ${external('https://github.com/career-ops-hq/career-ops/tree/'+version.revision+'/employers','career-ops')} · ${external('https://creativecommons.org/licenses/by/4.0/','CC BY 4.0')} · ${dateLabel(version.updated)}`:
-      'Load public employer links from GitHub to search on this Mac.';
+      'Load public employer links from GitHub to search on this computer.';
     results.innerHTML=next.boards.map((b,i)=>`<article class="board line">
       <span class="grow"><strong>${esc(b.company)}</strong><br>${external(b.url,new URL(b.url).hostname)}</span>
       ${b.followed || b.canFollow?`<button data-follow="${i}">${b.followed?'Remove from scans':'Add to scans'}</button>`:
@@ -791,7 +790,7 @@ export async function jobs(id, visible) {
     const panel=modal(drafts.length===1?'Review email':'Review batch',`<div class="stack">
       <p class="callout">${setup.gmail ? `Gmail · ${esc(setup.gmail.sender)}<br>Review the attachment and send in Orca, then record the Sent link. Drafts don’t count toward daily goals.` :
       setup.ready ? `From ${esc(setup.sender)} · ${esc(setup.resume)}` :
-      'To send here, configure the mail account and résumé on this Mac. Your draft is saved.'}</p>
+      'To send here, configure the mail account and résumé on this computer. Your draft is saved.'}</p>
         ${chosen.map((job,i)=>`<article class="event">
         <strong>${esc(job.company)} · ${esc(job.title)}</strong>
         <p>To ${esc(job.recipient)}</p><p>${esc(job.subject)}</p><p class="pre">${esc(job.body)}</p>

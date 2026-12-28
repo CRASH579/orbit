@@ -174,9 +174,13 @@ with make_server(0, folder, tracker=tracker) as server:
   await click('#release-form');
   await page.locator('#reserve-form').waitFor();
   await click('#record');
+  const stage=page.locator('#outcome-form [name=stage]');
+  assert.equal(await stage.inputValue(),'');
+  await fill('detail','Candidate must finish verification.');
+  await click('#outcome-form button');
+  assert.equal(await stage.evaluate(el=>el.validity.valueMissing),true);
   await page.selectOption('#outcome-form [name=stage]','On hold');
   await page.selectOption('#outcome-form [name=reason]','Human verification');
-  await fill('detail','Candidate must finish verification.');
   await click('#outcome-form button');
   await page.locator('.pay-warning').filter({hasText:'Human verification'}).waitFor();
   await page.selectOption('#job-filter','hold/Human verification');
@@ -220,6 +224,7 @@ with make_server(0, folder, tracker=tracker) as server:
   assert.match(await page.locator('#dialog').innerText(),/evaluation tools/);
   await click('#back-preview');
   await click('#record');
+  assert.equal(await stage.inputValue(),'');
   await page.selectOption('#outcome-form [name=stage]','Emailed');
   await click('#outcome-form button');
   await page.getByText(/Add the Sent link/).waitFor();

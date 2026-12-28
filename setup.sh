@@ -37,10 +37,10 @@ from hashlib import file_digest
 import sys
 guide, target = map(Path, sys.argv[1:])
 if not guide.is_file():
-    sys.exit("Run git lfs pull or pass the full PDF to ./setup.sh.")
+    sys.exit("The optional guide is not bundled. Pass your local course PDF to ./setup.sh or run ./start.sh for Jobs.")
 with guide.open("rb") as file:
     if file_digest(file, "sha256").hexdigest() != "b912e2157799e6abf80b64f3c13fa5510038b2a7482e083a87c8e780af1e8809":
-        sys.exit("Expected the complete course PDF. Run git lfs pull for the original edition.")
+        sys.exit("This file does not match the supported course edition. Run ./start.sh for Jobs without the guide.")
 if not target.exists() and not target.is_symlink():
     target.symlink_to(guide.resolve())
 elif not guide.samefile(target):

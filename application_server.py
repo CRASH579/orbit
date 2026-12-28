@@ -517,7 +517,7 @@ def main():
     with make_server(args.port, args.data_dir) as server:
         print(f"Orbit at http://127.0.0.1:{server.server_port}/", flush=True)
         if not server.pages:
-            print("Jobs ready. To add the optional guide, run ./setup.sh --study.", flush=True)
+            print("Jobs ready. To add your own copy of the optional guide, run ./setup.sh /path/to/guide.pdf.", flush=True)
         server.serve_forever()
 
 

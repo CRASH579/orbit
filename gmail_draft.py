@@ -111,7 +111,7 @@ class Composer:
 
     def prepare(self, storage, data):
         if not self.setup():
-            raise ValueError("Check your Gmail account and résumé settings on this Mac.")
+            raise ValueError("Check your Gmail account and résumé settings on this computer.")
         selected = data.get("resume",self.resume.name)
         choices = [p for p in [self.resume,*self.alternates] if p.name==selected and p.is_file()]
         if len(choices)!=1:

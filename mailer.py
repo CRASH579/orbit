@@ -93,7 +93,7 @@ class Mailer:
 
     def prepare(self):
         if not self.ready:
-            raise ValueError("Configure the SMTP account and résumé PDF on your Mac before sending.")
+            raise ValueError("Configure the SMTP account and résumé PDF on this computer before sending.")
         with self.resume.open("rb") as source:
             attachment = source.read(10 * 1024 * 1024 + 1)
         if not attachment.startswith(b"%PDF-") or len(attachment) > 10 * 1024 * 1024:

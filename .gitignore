@@ -1,6 +1,5 @@
-# Only the course guide belongs in Git LFS. Keep other PDFs local.
+# Study guides, résumés and other PDFs stay local.
 *.pdf
-!/AI_Master_Combined_Sequential_Guide.pdf
 *.tex
 frontier-applications*.md
 gmail*.json
