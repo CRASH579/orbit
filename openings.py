@@ -15,13 +15,14 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
 import candidate
+import catalog
 import employers
 import jobs
 from study import now, rows, today
 
 PARSER_MTIME = Path(__file__).stat().st_mtime
 
-TABLES = employers.TABLES + """
+TABLES = employers.TABLES + catalog.TABLE + """
 CREATE TABLE IF NOT EXISTS feeds(
     board TEXT PRIMARY KEY, checked TEXT NOT NULL, available INTEGER NOT NULL, found INTEGER NOT NULL
 );
@@ -94,13 +95,25 @@ INR_BAND = re.compile(rf"(?:₹|\bINR\b|Rs\.?)\s*({RUPEES})\s*(?:[-–—]|to)\s
                       rf"(?:₹|INR|Rs\.?)?\s*({RUPEES})(?![\d,]|\.\d)",re.I)
 
 
-def experience(line):
-    years = []
+def candidate_years(line):
+    """Ignore company history, lookback windows and descriptions of someone else on the team."""
     for match in YEARS.finditer(line):
         lead = line[:match.start()]
         end = line[match.end():]
-        if re.search(r"\b(up to|at most|over the last|past|founded)\s*$", lead, re.I):
+        if (re.search(r"\b(?:up to|at most|(?:over )?the last|past|founded)\s*$",lead,re.I)
+                or re.search(r"\b(?:backed by|building on|drawing on)\s+(?:(?:more than|over|nearly)\s+)?$",lead,re.I)
+                or re.search(r"\b(?:we are|is) (?:a|an|the)\b.{0,65}\b(?:company|leader|provider|firm|business)\b.{0,90}\bwith (?:over |more than )?$",lead,re.I)
+                or re.search(r"\b(?:our (?:team|company) has|we have)\s+(?:over |more than )?$",lead,re.I)
+                or re.search(r"\b(?:is your|will be your|trusted by|since our founding)\b",end[:75],re.I)):
             continue
+        yield match
+
+
+def experience(line):
+    years = []
+    for match in candidate_years(line):
+        lead = line[:match.start()]
+        end = line[match.end():]
         if (re.match(r"\s+(?:in\b|as an?\b|of (?:hands.on |relevant |professional ))",end,re.I)
                 or re.match(r"\s+(?:of|with) ",end,re.I) and (AI.search(end[:64]) or WORK.search(end[:64]))
                 or re.search(r"\b(experience|engineering|build\w*|develop\w*|software|programming|coding|working|Python|designing)\b",
@@ -111,7 +124,12 @@ def experience(line):
 
 
 def check_tenure(text):
-    return any(not GENERAL_TENURE.match(text,m.end()) for m in YEARS.finditer(text))
+    return any(not GENERAL_TENURE.match(text,m.end()) for m in candidate_years(text))
+
+
+def job_requirement(text):
+    # Older feed caches may still hold an employer's history in this field.
+    return "" if text and YEARS.search(text) and not any(candidate_years(text)) else text
 
 
 class FeedRedirects(HTTPRedirectHandler):
@@ -501,18 +519,25 @@ def fill_details(storage, limit=32, terms=None, posting=None):
     return len(missing)
 
 
+def search_terms(storage):
+    with storage.connect() as db:
+        skills = jobs.preferences(db)["skills"]
+    return skill_pattern(candidate.skills(storage).union(skills))
+
+
 def requirements(storage, posting):
     if not isinstance(posting,str) or not posting:
         raise ValueError("Choose an indexed role.")
-    fill_details(storage,limit=1,terms=skill_pattern(candidate.skills(storage)),posting=posting)
+    fill_details(storage,limit=1,terms=search_terms(storage),posting=posting)
     with storage.connect() as db:
         result = db.execute("""SELECT company,title,requirement,summary FROM openings JOIN feeds USING(board)
                                WHERE posting=? AND available AND url LIKE 'https://jobs.smartrecruiters.com/%'""",(posting,)).fetchone()
         if not result:
             raise ValueError("Listing unavailable. Check the original source before proceeding.")
-        if not (result["requirement"] or result["summary"]):
+        requirement = job_requirement(result["requirement"])
+        if not (requirement or result["summary"]):
             raise ValueError("Requirements unavailable. Check the posting and source status in Job boards.")
-        return dict(result)
+        return dict(result,requirement=requirement)
 
 
 def drop_listings(db,board):
@@ -576,7 +601,7 @@ def refresh(storage):
                 for kind in ("lever","ashby"):
                     labels[(kind,company.casefold())] = company
 
-    terms = skill_pattern(candidate.skills(storage)) if pending else None
+    terms = search_terms(storage) if pending else None
     # Parallel across providers. A 429 never leaves a whole pool of queued calls to that host.
     def update(kind):
         for board in pending[kind]:
@@ -617,25 +642,26 @@ def employer_keys(company, url):
         yield post[0]+"/"+post[1].casefold()
 
 
-def fit(hit, recent):
+def fit(hit, recent, prefs):
     title = hit["title"]
-    minimum = experience(hit["requirement"])
+    minimum = hit["years"] if hit["saved"] else experience(hit["requirement"])
     # "Member of Technical Staff" is also used for early and intermediate IC levels.
     level = re.sub("member of technical staff","",title,flags=re.I)
     hit["minimum"] = minimum
-    hit["checkTenure"] = check_tenure(hit["requirement"])
-    hit["stretch"] = minimum >= 4 or bool(re.search(r"\b(staff|principal|director|architect|distinguished)\b",level,re.I))
+    hit["checkTenure"] = bool(hit["specific"]) if hit["saved"] else check_tenure(hit["requirement"])
+    hit["stretch"] = (prefs["years"] is not None and minimum > prefs["years"]) or bool(
+        re.search(r"\b(staff|principal|director|architect|distinguished)\b",level,re.I))
     hit["senior"] = bool(SENIOR.search(title))
     hit["ai"] = bool(AI.search(title) or GENERAL.search(title) and AI.search(hit["requirement"]+" "+hit["summary"]))
     hit["level"] = bool(LEVEL.search(title))
-    hit["below"] = hit["max_pay"] is not None and hit["max_pay"] < jobs.PAY_FLOOR
+    hit["below"] = hit["max_pay"] is not None and hit["max_pay"] < prefs["floor"]
     hit["india"] = bool(INDIA.search(hit["location"]))
     hit["globalRemote"] = bool(GLOBAL.search(hit["location"]+" "+title))
     # Review order only. Never equate an overall tenure match to experience in a specialty.
     target = hit["ai"] or hit["level"] and re.search(r"\b(?:software engineer|sde|mts|member of technical staff)",title,re.I)
     if hit["skills"]:
         target = target or re.search(r"\b(back.?end|full.?stack|front.?end|python|platform)\b|^(?:senior )?software engineer\b",title,re.I)
-    hit["priority"] = bool(recent and target and hit["india"] and minimum and not hit["checkTenure"]
+    hit["priority"] = bool(recent and target and hit["india"] and minimum and prefs["years"] is not None and not hit["checkTenure"]
                            and not hit["stretch"] and not hit["below"] and not hit["pause"]
                            and not hit["discovery"] and not hit["sourcePaused"] and not hit["contacted"])
 
@@ -652,14 +678,23 @@ def feed_status(db):
     return sorted(results.values(),key=lambda f:f["board"].casefold())
 
 
-def available(db, scope="india", skills=()):
+def available(db, scope=None, skills=(), source=None):
+    prefs = jobs.preferences(db)
+    skills = set(skills).union(prefs["skills"])
+    scope = scope or prefs["scope"]
     if scope not in ("india","remote","world"):
         raise ValueError("Choose India, worldwide remote or all countries.")
-    hits = rows(db,"""SELECT o.*, f.checked, i.code AS form_code,
-        (SELECT reason FROM employer_pauses h WHERE h.company=o.company) AS pause FROM openings o JOIN feeds f USING(board)
-        LEFT JOIN listing_info i USING(posting)
-        WHERE f.available AND (i.expires IS NULL OR i.expires>unixepoch())
-          AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.posting=o.posting)
+    if source not in (None,"live","saved"):
+        raise ValueError("Choose a listing source.")
+    saved = source=="saved" or (source is None and not db.execute("SELECT 1 FROM feeds WHERE available").fetchone()
+                                and bool(db.execute("SELECT 1 FROM catalog").fetchone()))
+    listings = """SELECT o.*,f.checked,i.code AS form_code FROM openings o JOIN feeds f USING(board)
+                  LEFT JOIN listing_info i USING(posting)
+                  WHERE f.available AND (i.expires IS NULL OR i.expires>unixepoch())"""
+    if saved:
+        listings = """SELECT *, '' AS requirement,'' AS summary,seen AS checked,NULL AS form_code FROM catalog"""
+    hits = rows(db,f"""SELECT o.*, (SELECT reason FROM employer_pauses h WHERE h.company=o.company) AS pause
+        FROM ({listings}) o WHERE NOT EXISTS (SELECT 1 FROM jobs j WHERE j.posting=o.posting)
           AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.company=o.company COLLATE NOCASE
             AND j.title=o.title COLLATE NOCASE AND j.location=o.location COLLATE NOCASE)
         ORDER BY o.posted DESC,o.company,o.title""")
@@ -672,7 +707,7 @@ def available(db, scope="india", skills=()):
     terms = skill_pattern(skills)
     skill_names = {skill.casefold():skill for skill in skills}
     indexed = {}
-    if skill_names:
+    if skill_names and not saved:
         for posting,skill in db.execute("SELECT posting,skill FROM posting_skills"):
             if skill in skill_names:
                 indexed.setdefault(posting,set()).add(skill)
@@ -694,9 +729,11 @@ def available(db, scope="india", skills=()):
     limited = {f["board"] for f in feeds if f.get("reason")}
     for hit in hits:
         code = hit.pop("form_code") or ""
+        hit["saved"] = saved
+        hit["requirement"] = job_requirement(hit["requirement"])
         hit["discovery"] = bool(jobs.lead_site(hit["url"]))
         hit["sourcePaused"] = hit["board"] in limited
-        hit["needsDetails"] = bool(hit["url"].startswith("https://jobs.smartrecruiters.com/")
+        hit["needsDetails"] = bool(not saved and hit["url"].startswith("https://jobs.smartrecruiters.com/")
                                    and not hit["requirement"] and not hit["summary"])
         hit["form"] = not hit["discovery"] and not hit["pause"] and not hit["sourcePaused"] and code.isdecimal()
         hit["contacted"] = max((recent.get(k,"") for k in employer_keys(hit["company"],hit["url"])),default="")
@@ -704,12 +741,16 @@ def available(db, scope="india", skills=()):
         overlap.update(indexed.get(hit["posting"],()))
         overlap.discard(hit["company"].casefold())
         hit["skills"] = [skill_names[key] for key in sorted(overlap) if key in skill_names]
-        fit(hit,quarter<=(hit["posted"] or "")<=current)
+        fit(hit,not saved and quarter<=(hit["posted"] or "")<=current,prefs)
+        if saved and hit["minimum"]:
+            amount = hit["minimum"]
+            hit["requirement"] = f"{amount} year{'s' if amount!=1 else ''} listed. Check the exact requirement on the posting."
     week = (day-timedelta(days=6)).isoformat()
     hits.sort(key=lambda h:(bool(h["pause"] or h["sourcePaused"]),h["below"],h["stretch"],not h["india"],
                             bool(h["contacted"]),h["discovery"],h["posted"]<since,not h["priority"],
-                            h["posted"]<week,h["checkTenure"],not h["ai"],not h["level"],jobs.location_rank(h["location"]),
-                            -len(h["skills"]),not h["senior"]))
+                            not (h["skills"] or h["ai"] or SOFTWARE.search(h["title"])),
+                            h["posted"]<week,not h["skills"],not h["ai"],not h["level"],h["checkTenure"],
+                            jobs.location_rank(h["location"]),-len(h["skills"]),not h["senior"]))
     groups = {}
     for item in hits:
         key = item["company"].casefold(),item["title"].casefold()
@@ -718,7 +759,7 @@ def available(db, scope="india", skills=()):
         else:
             item["alternatives"] = []
             groups[key] = item
-    return dict(openings=list(groups.values()),feeds=feeds,date=current,scope=scope)
+    return dict(openings=list(groups.values()),feeds=feeds,date=current,scope=scope,source="saved" if saved else "live")
 
 
 def questions(data):
@@ -796,7 +837,13 @@ def check_form(storage, posting):
     return dict(checked=checked,issue=issue,fields=[dict(label=l,required=r,kind=k) for l,r,k in fields])
 
 
-def shortlist(db, posting, reserve=False):
+def shortlist(db, posting, reserve=False, *, saved=False):
+    if saved:
+        item = db.execute("SELECT * FROM catalog WHERE posting=?",(posting,)).fetchone()
+        if not item or reserve:
+            raise ValueError("Confirm a current posting before reserving a form.")
+        note = f"Last listed {item['seen']} · {item['board']}. Check the employer’s current posting before applying."
+        return jobs.save_job(db,dict(item,action="add",note=note))
     item = db.execute("""SELECT o.*,f.checked FROM openings o JOIN feeds f USING(board) LEFT JOIN listing_info i USING(posting)
                          WHERE posting=? AND f.available AND (i.expires IS NULL OR i.expires>unixepoch())""",(posting,)).fetchone()
     if not item:
@@ -804,7 +851,7 @@ def shortlist(db, posting, reserve=False):
     if reserve and (item["checked"][:10]!=today().isoformat() or any(
             f.get("reason") and f["board"]==item["board"] for f in feed_status(db))):
         raise ValueError("This board is paused or stale. Confirm an updated listing before reserving.")
-    note = " ".join(p for p in (item["summary"],item["requirement"]) if p)
+    note = " ".join(p for p in (item["summary"],job_requirement(item["requirement"])) if p)
     if jobs.lead_site(item["url"]):
         note = f"Source · {item['board']}\n"+note
     return jobs.save_job(db,dict(item,action="add",note=note))

@@ -8,6 +8,7 @@ gmail*.json
 *.db
 *.db-*
 *.csv
+listings.tsv.tmp
 *.eml
 *.mbox
 *.har

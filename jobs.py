@@ -42,6 +42,15 @@ FORM_SIGNALS = {
 FORM_STOPS = (*FORM_SIGNALS,"Missing answer","Form error","Location or pay","Duplicate")
 LEAD_SITES = {"remotive.com":"Remotive","himalayas.app":"Himalayas","jobicy.com":"Jobicy"}
 JOB_TABLES = """
+CREATE TABLE IF NOT EXISTS preferences(
+    id INTEGER PRIMARY KEY CHECK(id=1), provider TEXT DEFAULT '', scope TEXT DEFAULT 'india',
+    age INTEGER DEFAULT 0, stretch INTEGER DEFAULT 0, fresh INTEGER DEFAULT 0,
+    years INTEGER DEFAULT 3, floor REAL DEFAULT 16,
+    start TEXT, interviewBy TEXT, hireBy TEXT, currentPay REAL, targetPay REAL DEFAULT 30
+);
+INSERT OR IGNORE INTO preferences(id) VALUES(1);
+CREATE TABLE IF NOT EXISTS search_skills(skill TEXT PRIMARY KEY COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS daily_limits(day TEXT PRIMARY KEY, applications INTEGER, cold INTEGER);
 CREATE TABLE IF NOT EXISTS jobs(
     id TEXT PRIMARY KEY, posting TEXT, company TEXT, title TEXT, location TEXT, url TEXT, purpose TEXT,
     note TEXT, stage TEXT, contact TEXT DEFAULT '', min_pay REAL, max_pay REAL, pay_reviewed INTEGER DEFAULT 0,
@@ -282,8 +291,14 @@ def import_saved(db, saved, source):
 def reconcile(db, tracker_path=TRACKER):
     from tracker import ingest
     if not db.execute("SELECT 1 FROM imports WHERE source='Starter'").fetchone():
-        import_saved(db, json.loads((ROOT / "starters.json").read_text()), "Starter")
+        import_saved(db,json.loads((ROOT / "starters.json").read_text()),"Starter")
+        if not tracker_path.exists():
+            start = today()
+            db.execute("UPDATE preferences SET start=?, interviewBy=?, hireBy=?, floor=0, years=NULL",
+                       tuple((start+timedelta(days=offset)).isoformat() for offset in (0,30,60)))
     if not tracker_path.is_file():
+        if not db.execute("SELECT 1 FROM imports WHERE source='Tracker'").fetchone():
+            return "Set up your private tracker before outreach."
         return "The private tracker is missing. Showing the last imported records."
     contents = tracker_path.read_text(encoding="utf-8")
     fingerprint = digest("delivery-evidence\n" + contents)
@@ -293,8 +308,61 @@ def reconcile(db, tracker_path=TRACKER):
     return ""
 
 
+def limits(db, day):
+    row = db.execute("SELECT applications,cold FROM daily_limits WHERE day<=? ORDER BY day DESC LIMIT 1",(day,)).fetchone()
+    if row:
+        return dict(row)
+    return TARGETS if day>=GOAL_START else dict(applications=10,cold=5)
+
+
+def preferences(db):
+    prefs = dict(db.execute("SELECT * FROM preferences").fetchone())
+    del prefs["id"]
+    if not prefs["start"]:
+        prefs.update(start=GOAL_START,interviewBy=INTERVIEW_BY,hireBy=HIRE_BY)
+    prefs.update(limits(db,today().isoformat()))
+    prefs.update(stretch=bool(prefs["stretch"]), fresh=bool(prefs["fresh"]),
+                 skills=[r[0] for r in db.execute("SELECT skill FROM search_skills ORDER BY skill")])
+    return prefs
+
+
+def save_preferences(db, data):
+    import assist
+    if (data.get("provider") not in ("", *assist.NAMES) or data.get("scope") not in ("india","remote","world")
+            or type(data.get("age")) is not int or data["age"] not in (0,1,3,7,30,90)
+            or any(type(data.get(k)) is not bool for k in ("stretch","fresh"))):
+        raise ValueError("Choose a supported provider and search filters.")
+    if (data["years"] is not None and (type(data["years"]) is not int or not 0 <= data["years"] <= 70)
+            or type(data.get("floor")) not in (int,float) or not 0 <= data["floor"] <= 10000):
+        raise ValueError("Check your years of experience and minimum pay.")
+    skills = data.get("skills")
+    if (not isinstance(skills,list) or len(skills)>60 or any(not isinstance(s,str)
+            or not 1<=len(s.strip())<=50 or not s.isprintable() or "," in s or "@" in s for s in skills)):
+        raise ValueError("Enter up to 60 skill names of 50 characters or fewer.")
+    if any(type(data.get(k)) is not int or not 0<=data[k]<=maximum for k,maximum in TARGETS.items()):
+        raise ValueError("Use daily limits up to 30 applications and 15 cold emails.")
+    if any(type(data.get(k)) not in (float,int) or not 0<data[k]<=10000
+           for k in ("targetPay","currentPay") if k=="targetPay" or data[k] is not None):
+        raise ValueError("Use positive amounts in lakhs for offer comparisons.")
+    try:
+        dates = [data[k] for k in ("start","interviewBy","hireBy")]
+        if any(date.fromisoformat(d).isoformat()!=d for d in dates) or dates!=sorted(dates):
+            raise ValueError
+    except (TypeError,ValueError,KeyError):
+        raise ValueError("Choose a start date, then interview and hiring dates in order.") from None
+    db.execute("""UPDATE preferences SET provider=:provider, scope=:scope, age=:age, stretch=:stretch,
+                  fresh=:fresh, years=:years, floor=:floor, start=:start, interviewBy=:interviewBy,
+                  hireBy=:hireBy, currentPay=:currentPay, targetPay=:targetPay WHERE id=1""", data)
+    day = today().isoformat()
+    if any(data[k]!=v for k,v in limits(db,day).items()):
+        db.execute("INSERT OR REPLACE INTO daily_limits VALUES(?,?,?)",(day,data["applications"],data["cold"]))
+    db.execute("DELETE FROM search_skills")
+    db.executemany("INSERT OR IGNORE INTO search_skills VALUES (?)", ((s.strip(),) for s in skills))
+    return preferences(db)
+
+
 def held_for_pay(job):
-    return job["max_pay"] is not None and job["max_pay"] < PAY_FLOOR and not job["pay_reviewed"]
+    return job["max_pay"] is not None and job["max_pay"] < job.get("payFloor",PAY_FLOOR) and not job["pay_reviewed"]
 
 
 def form_signal(text):
@@ -323,6 +391,7 @@ def job_card(row):
 
 
 JOB_QUERY = """SELECT j.*,d.recipient,d.subject,d.body,d.verified,o.ctc,p.owner,p.claimed,p.pending,
+               (SELECT floor FROM preferences) AS payFloor,
                (SELECT reason FROM employer_pauses h WHERE h.company=j.company) AS pause,
                (SELECT s.reason FROM job_events e LEFT JOIN form_stops s ON e.id=s.event_id
                   WHERE e.job=j.id AND e.stage=j.stage ORDER BY e.day DESC,e.rowid DESC LIMIT 1) AS stop,
@@ -408,7 +477,7 @@ def daily_counts(jobs, day):
     return counts
 
 
-def outcomes(jobs, history, current):
+def outcomes(jobs, history, current, prefs):
     # A later offer, rejection or second interview must not erase or double count a first invitation.
     first,formats,materials = {},{},{}
     for item in history:
@@ -427,11 +496,11 @@ def outcomes(jobs, history, current):
     for job in jobs:
         stages = first.get(job["id"], {})
         job["firstInterview"] = stages.get("Interview","")
-        if GOAL_START <= job["firstInterview"] <= INTERVIEW_BY:
+        if prefs["start"] <= job["firstInterview"] <= prefs["interviewBy"]:
             invited.append(job["id"])
-        if GOAL_START <= stages.get("Offer","") <= HIRE_BY:
+        if prefs["start"] <= stages.get("Offer","") <= prefs["hireBy"]:
             offers.append(job["id"])
-        if GOAL_START <= stages.get("Accepted","") <= HIRE_BY:
+        if prefs["start"] <= stages.get("Accepted","") <= prefs["hireBy"]:
             accepted.append(job["id"])
         name = "Cold email" if job["purpose"] == "Cold email" else (
             "Application email" if stages.get("Emailed")==job["submitted"] else "Portal")
@@ -448,9 +517,10 @@ def outcomes(jobs, history, current):
             bucket["interviews"] += "Interview" in stages
             bucket["offers"] += "Offer" in stages or "Accepted" in stages
     by_format = {name:sum(formats[key]==name for key in invited) for name in (*INTERVIEW_FORMATS,"Unspecified")}
-    return dict(start=GOAL_START, interviewBy=INTERVIEW_BY, hireBy=HIRE_BY, minimum=5, stretch=10, invited=invited,
+    return dict(start=prefs["start"], interviewBy=prefs["interviewBy"], hireBy=prefs["hireBy"], minimum=5, stretch=10, invited=invited,
                 formats=by_format, resumes=resumes,
-                offers=offers, accepted=accepted, channels=channels, since=since, currentPay=12, targetPay=30)
+                offers=offers, accepted=accepted, channels=channels, since=since,
+                currentPay=prefs["currentPay"],targetPay=prefs["targetPay"])
 
 
 def pipeline(db, day=None):
@@ -473,18 +543,19 @@ def pipeline(db, day=None):
                            LEFT JOIN application_materials m ON m.job=e.job AND m.day=e.day
                            AND e.stage IN ('Applied','Emailed','Check delivery')
                            ORDER BY e.day DESC,e.rowid DESC""")
-    campaign = outcomes(jobs,activity,current)
+    prefs = preferences(db)
+    campaign = outcomes(jobs,activity,current,prefs)
     actual = daily_counts(jobs,current)
-    remaining = {k:max(0, n-actual[k]) for k,n in TARGETS.items()}
+    remaining = {k:max(0,prefs[k]-actual[k]) for k in TARGETS}
     available = remaining.copy()
     for job in jobs:
         if (job["composed"] or job["owner"]) and not job["blocked"]:
             key = CHANNELS[job["purpose"]]
             available[key] = max(0,available[key]-1)
-    return dict(jobs=jobs, stages=STAGES, formStops=FORM_STOPS, actions=actions, counts=daily_counts(jobs,day), date=current, events=activity,
+    return dict(jobs=jobs, preferences=prefs, stages=STAGES, formStops=FORM_STOPS, actions=actions, counts=daily_counts(jobs,day), date=current, events=activity,
                 available=available, selectedDay=day, pauses=rows(db,"SELECT * FROM employer_pauses ORDER BY company"),
                 interviewFormats=INTERVIEW_FORMATS, answers=rows(db, "SELECT * FROM job_answers"),
-                targets=TARGETS if day>=GOAL_START else dict(applications=10,cold=5), remaining=remaining, campaign=campaign,
+                targets=limits(db,day), remaining=remaining, campaign=campaign,
                 writing=rows(db, "SELECT job,heading,subject,body,link FROM writing ORDER BY rowid"),
                 boards=rows(db, "SELECT * FROM board_checks ORDER BY board"),
                 receipts=rows(db, "SELECT * FROM job_receipts ORDER BY day DESC,rowid"),
@@ -579,7 +650,8 @@ def save_job(db, data):
         return {"company":company,"paused":action=="pause_employer"}
     if action == "add":
         url = link_url(data.get("url"))
-        company, title, location = [text_field(data.get(key), 200).strip() for key in ("company", "title", "location")]
+        company, title = [text_field(data.get(key), 200).strip() for key in ("company", "title")]
+        location = text_field(data.get("location"), 1000).strip()
         purpose = data.get("purpose", "Application")
         if not company or not title or not location or purpose not in ("Application", "Cold email"):
             raise ValueError("Enter the company, role and location.")

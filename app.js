@@ -4,6 +4,7 @@ import {
 } from './ui.js';
 import { openStudy, library, closeStudy } from './learn.js';
 import { jobs } from './jobs.js';
+import { settings } from './settings.js';
 
 let home;
 let routeVersion = 0;
@@ -25,7 +26,7 @@ function player() {
     <span class="level-gem">${icon('lightning')}</span>
     <span><span class="level-info"><strong>Level ${level}</strong> ${fmt(home.totals.xp)} XP</span>
     ${meter(home.totals.xp % 250, 250, 'XP toward next level')}</span>
-  </a><a class="avatar" href="#hangar" title="Utkarsh Jain · Ship and rewards" aria-label="Utkarsh Jain, ship and rewards">UJ</a>`;
+  </a><a class="avatar" href="#hangar" title="Ship and rewards" aria-label="Ship and rewards">${icon('rocket')}</a>`;
 }
 
 function planetRoute() {
@@ -226,13 +227,24 @@ async function render(scroll = true) {
   const version = ++routeVersion;
   if (dialog.open) dialog.close();
   await closeStudy();
-  const [route, id, step] = hash.split('/');
   home = await api('home');
   if (version !== routeVersion) return;
-  player();
+  const guide=!!home.edition;
+  const [route, id, step] = (!guide && !/^(jobs|applications)(\/|$)/.test(hash)?'jobs/openings':hash).split('/');
+  document.querySelector('.brand').href=guide?'#voyage':'#jobs/openings';
+  document.querySelector('nav').hidden=!guide;
+  document.querySelector('#player').hidden=!guide;
+  if (guide) player();
   const warning = document.querySelector('#warning');
   warning.textContent = migrationWarning || home.warning;
   warning.hidden = !warning.textContent;
+  if (home.warning && !migrationWarning) {
+    const setup=document.createElement('button');
+    setup.className='text-link';
+    setup.textContent='Settings';
+    setup.onclick=settings;
+    warning.append(' ',setup);
+  }
   const selected = ['jobs','applications'].includes(route) ? 'jobs' : ['library','read'].includes(route) ? 'library' : 'voyage';
   for (const link of document.querySelectorAll('nav a')) {
     if (link.hash === '#' + selected) link.setAttribute('aria-current','page');
@@ -274,6 +286,10 @@ function showFailure(error) {
 }
 
 window.addEventListener('unhandledrejection', event => { toast(event.reason?.message || 'Reopen the view to continue.'); });
+document.querySelector('#settings').onclick=settings;
+window.addEventListener('orbit-settings', () => {
+  if (!document.body.classList.contains('studying')) render(false).catch(showFailure);
+});
 window.addEventListener('hashchange', () => render().catch(showFailure));
 window.addEventListener('orbit-progress', event => {home = event.detail; player();});
 start().catch(showFailure);

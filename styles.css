@@ -355,6 +355,25 @@ dialog.job-dialog { width:min(615px,calc(100% - 28px)); }
 .modal-body > .primary, .modal-body > .search { margin-top:17px; }
 .modal-body > p + .line { margin-top:13px; }
 .modal-body h3 + .meta { margin-top:4px; }
+#settings { color:var(--muted); font-size:20px; }
+#dialog.settings { width:min(540px,96vw); max-height:94dvh; }
+#dialog.settings[open] { display:flex; flex-direction:column; overflow:hidden; }
+.settings .modal-body { min-height:0; padding:0; display:flex; flex-direction:column; }
+.settings form.stack { min-height:0; gap:0; grid-template-rows:minmax(0,1fr) auto; }
+.settings-fields { min-height:0; overflow:auto; padding:12px 20px 16px; gap:14px; }
+.settings .modal-body > p { padding:20px; }
+.settings section.stack { gap:9px; }
+.settings-fields > :not(:first-child) { border-top:1px solid var(--stroke); padding-top:12px; }
+.campaign-settings[open] summary { margin-bottom:14px; }
+.settings .pair { gap:12px; }
+.settings :is(input,select) { min-width:0; }
+.connection-row { display:flex; align-items:baseline; gap:4px 12px; flex-wrap:wrap; padding:3px 0; }
+.connection-row :is(a,code) { margin-left:auto; font-size:13px; }
+.settings-actions { padding:12px 20px; border-top:1px solid var(--stroke); }
+.settings-actions button { width:100%; }
+.settings-actions p { padding-bottom:8px; }
+#draft-form #mail-body { margin-top:-10px; }
+[data-use-answer] { margin-top:10px; }
 [role=alert]:not(.warning) { color:var(--bad); line-height:1.5; font-size:14px; }
 #toast { pointer-events:none; background:var(--stroke); border:1px solid var(--edge); position:fixed; z-index:12; left:50%; bottom:22px; transform:translateX(-50%);
   width:max-content; max-width:90%; padding:13px 19px; font-size:14px; color:var(--light); }
@@ -964,6 +983,8 @@ summary .ph { font-size:17px; vertical-align:-3px; }
   #feed-filters .check { grid-column:1/-1; }
 }
 @container workspace (max-width:390px) {
+  #workspace:has(.job-hub) #ask-toggle { font-size:0; gap:0; }
+  #workspace:has(.job-hub) #ask-toggle .ph { display:inline; font-size:18px; }
   .job-goals { padding-inline:7px; gap:4px; }
   #daily-evidence { gap:0; }
   #workspace:has(.job-hub) nav { gap:3px; }

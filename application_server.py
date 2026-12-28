@@ -17,6 +17,7 @@ from urllib.parse import urlsplit, parse_qs
 
 import assist
 import candidate
+import catalog
 import employers
 import gmail_draft
 import jobs
@@ -32,7 +33,7 @@ MODULES = ROOT / "node_modules"
 STATIC = {
     "/" + name: ROOT / name for name in (
         "index.html", "styles.css", "app.js", "learn.js", "jobs.js", "ui.js", "python-worker.js",
-        "assist.js", "assist.css", "selection.js", "openings.js",
+        "assist.js", "assist.css", "selection.js", "openings.js", "settings.js",
         "assets/ship.png", "assets/planets.png", "assets/orbit.png"
     )
 }
@@ -114,15 +115,24 @@ class Pages:
         return result
 
 
+def guide_ready(index):
+    return bool(index and index.is_file() and GUIDE.is_file() and GUIDE.stat().st_size > 1024)
+
+
 class Storage:
     def __init__(self, folder, index, tracker=jobs.TRACKER):
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = folder / "orbit.sqlite3"
-        self.index = index
+        self.index = index if guide_ready(index) else None
+        self.edition = ""
         self.tracker = tracker
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(study.STUDY_TABLES + jobs.JOB_TABLES + assist.TABLES + openings.TABLES)
+            catalog.install(db)
+            jobs.reconcile(db, tracker)
+            if not self.index:
+                return
             facts = dict(db.execute("SELECT key,value FROM guide.facts"))
             if (str(GUIDE.stat().st_size) != facts["source_bytes"]
                     or str(GUIDE.stat().st_mtime_ns) != facts["source_mtime"]):
@@ -130,7 +140,6 @@ class Storage:
                 if fingerprint(GUIDE) != facts["sha256"]:
                     raise ValueError("The source changed. Rebuild the course index before opening this edition.")
             self.edition = facts["sha256"]
-            jobs.reconcile(db, tracker)
 
     def receipt(self, job, day, name):
         if not (re.fullmatch(r"[a-f0-9]{24}",job) and re.fullmatch(r"\d{4}-\d\d-\d\d",day)
@@ -152,7 +161,8 @@ class Storage:
     def connect(self, write=False):
         with closing(sqlite3.connect(self.path, uri=True, timeout=25)) as db:
             db.row_factory = sqlite3.Row
-            db.execute("ATTACH DATABASE ? AS guide", (self.index.resolve().as_uri() + "?mode=ro&immutable=1",))
+            if self.index:
+                db.execute("ATTACH DATABASE ? AS guide", (self.index.resolve().as_uri() + "?mode=ro&immutable=1",))
             with db:
                 if write:
                     db.execute("BEGIN IMMEDIATE")
@@ -248,6 +258,14 @@ class Handler(BaseHTTPRequestHandler):
                 remaining -= len(chunk)
 
     def api_get(self, path, params):
+        if path == "/api/settings":
+            storage = self.server.storage
+            with storage.connect() as db:
+                settings = jobs.preferences(db)
+                previous = db.execute("SELECT 1 FROM imports WHERE source='Tracker'").fetchone()
+            return dict(settings=settings, providers=assist.providers(), study=bool(storage.edition),
+                        tracker="ready" if storage.tracker.is_file() else "missing" if previous else "new",
+                        gmail=bool(self.server.gmail.setup()), mail=self.server.mailer.ready)
         if path == "/api/employers":
             with self.server.storage.connect() as db:
                 result = employers.search(db,params.get("q",""),openings.sources(db))
@@ -257,14 +275,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/openings":
             skills = candidate.skills(self.server.storage)
             with self.server.storage.connect() as db:
-                return openings.available(db,params.get("scope","india"),skills)
+                return openings.available(db,params.get("scope"),skills,params.get("source"))
         if path == "/api/assist":
             thread = params.get("thread")
             with self.server.storage.connect() as db:
                 if thread:
                     return {"turns":assist.messages(db,thread)}
                 history = assist.conversations(db)
-            return {"providers":assist.providers(), "threads":history}
+                preferred = jobs.preferences(db)["provider"]
+            return {"providers":assist.providers(), "threads":history, "preferred":preferred}
         if path == "/api/words":
             page = int(params.get("page",0))
             with self.server.storage.connect() as db:
@@ -283,6 +302,8 @@ class Handler(BaseHTTPRequestHandler):
                     job = jobs.card(db,params["card"])
                     fields = ("id","url","purpose","version","blocked","payHold","pause","owner","pending","stage")
                     return dict(warning=warning,**{key:job[key] for key in fields})
+                if path == "/api/home" and not storage.edition:
+                    return dict(edition="", warning=warning)
                 result = summary(db) if path == "/api/home" else jobs.pipeline(db, params.get("day"))
                 if path=="/api/jobs":
                     forms = openings.saved_forms(db)
@@ -313,6 +334,9 @@ class Handler(BaseHTTPRequestHandler):
         path = request.path
         params = {key: values[0] for key, values in parse_qs(request.query).items()}
         try:
+            if not self.server.pages and path in ("/guide.pdf", "/api/words", "/api/lesson", "/api/lessons",
+                    "/api/page", "/api/library", "/api/search", "/api/clip", "/api/render"):
+                return self.json_reply(404, {"error":"The study guide is not installed."})
             if path in STATIC and STATIC[path].is_file():
                 file = STATIC[path]
                 content_type = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
@@ -380,6 +404,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError("Check the submitted fields.")
+            if not self.server.pages and (path == "/api/study" or path == "/api/assist" and payload.get("page") is not None):
+                raise ValueError("Install the study guide to use pages.")
             if path == "/api/applications/send":
                 result = self.send_applications(payload)
             elif path == "/api/applications/gmail":
@@ -405,14 +431,24 @@ class Handler(BaseHTTPRequestHandler):
                     openings.refresh(self.server.storage)
                 skills = candidate.skills(self.server.storage)
                 with self.server.storage.connect() as db:
-                    result = openings.available(db,payload.get("scope","india"),skills)
+                    result = openings.available(db,payload.get("scope"),skills,"live")
             else:
                 with self.server.storage.connect(write=True) as db:
-                    if path == "/api/study":
+                    if path == "/api/settings":
+                        if payload.get("startTracker") is True:
+                            tracker = self.server.storage.tracker
+                            if db.execute("SELECT 1 FROM imports WHERE source='Tracker'").fetchone() or tracker.exists():
+                                raise ValueError("Restore the original tracker before outreach.")
+                        result = jobs.save_preferences(db,payload)
+                        if payload.get("startTracker") is True:
+                            tracker.touch(mode=0o600,exist_ok=False)
+                            jobs.reconcile(db,tracker)
+                    elif path == "/api/study":
                         result = study.save_study(db, payload)
                     elif path == "/api/openings" and payload.get("action") in ("shortlist","reserve"):
                         warning = jobs.reconcile(db, self.server.storage.tracker)
-                        result = openings.shortlist(db,payload.get("posting"),payload["action"]=="reserve")
+                        result = openings.shortlist(db,payload.get("posting"),payload["action"]=="reserve",
+                                                    saved=payload.get("source")=="saved")
                         if payload["action"]=="reserve":
                             if warning:
                                 raise ValueError("Restore the private tracker before reserving a form.")
@@ -441,7 +477,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def make_server(port, folder=STATE_DIR, index=STATE_DIR / "guide.sqlite3", tracker=jobs.TRACKER, mailer=None):
     storage = Storage(folder, index, tracker)
-    pages = Pages(GUIDE)
+    pages = Pages(GUIDE) if storage.index else None
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.storage = storage
     server.assistant = assist.Assistant()
@@ -459,12 +495,10 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--data-dir", type=Path, default=STATE_DIR)
     args = parser.parse_args()
-    if not (STATE_DIR / "guide.sqlite3").is_file():
-        from guide_index import main as build_index
-        sys.argv = [sys.argv[0]]
-        build_index()
     with make_server(args.port, args.data_dir) as server:
         print(f"Orbit at http://127.0.0.1:{server.server_port}/", flush=True)
+        if not server.pages:
+            print("Jobs ready. To add the optional guide, run ./setup.sh --study.", flush=True)
         server.serve_forever()
 
 

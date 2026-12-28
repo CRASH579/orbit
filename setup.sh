@@ -1,41 +1,54 @@
 #!/bin/sh
-# Verify the course edition before installing dependencies.
+# Jobs needs only Python and the local browser assets.
 set -eu
 umask 077
 if [ "$#" -gt 1 ]; then
-    echo 'Usage: ./setup.sh [path-to-guide.pdf]' >&2
+    echo 'Usage: ./setup.sh [--profile | --study | path-to-guide.pdf]' >&2
     exit 2
 fi
 guide=${1:-}
 case "$guide" in
-    /*|'') ;;
+    /*|''|--profile|--study) ;;
     *) guide="$PWD/$guide" ;;
 esac
 cd "$(dirname "$0")"
-target=AI_Master_Combined_Sequential_Guide.pdf
-guide=${guide:-"$target"}
-if [ ! -f "$guide" ] || [ ! -r "$guide" ]; then
-    echo 'Run git lfs pull or pass the local 10,402-page guide to ./setup.sh.' >&2
-    exit 1
+if [ "$guide" = --profile ]; then
+    [ -x .venv/bin/python ] || ./setup.sh
+    exec .venv/bin/python -B candidate.py
 fi
-for required in uv npm tesseract shasum; do
-    command -v "$required" >/dev/null || { echo "Install $required first." >&2; exit 1; }
-done
-tesseract --list-langs 2>/dev/null | grep -qx eng || { echo 'Install English data for Tesseract.' >&2; exit 1; }
-expected=b912e2157799e6abf80b64f3c13fa5510038b2a7482e083a87c8e780af1e8809
-actual=$(shasum -a 256 < "$guide")
-if [ "${actual%% *}" != "$expected" ]; then
-    echo 'Expected the full course PDF. Run git lfs pull if the checkout only contains a pointer.' >&2
-    exit 1
-fi
-if [ -e "$target" ] || [ -L "$target" ]; then
-    [ "$guide" -ef "$target" ] || { echo 'A different guide already exists here. No files changed.' >&2; exit 1; }
+command -v npm >/dev/null || { echo "Install Node.js with npm first." >&2; exit 1; }
+if command -v uv >/dev/null; then
+    [ -x .venv/bin/python ] || uv venv .venv --python 3.14
+    uv pip install --python .venv/bin/python -r requirements.txt
 else
-    ln -s "$guide" "$target"
+    python3 -c 'import sys; sys.exit(sys.version_info < (3,11))' 2>/dev/null ||
+        { echo "Install uv or Python 3.11+ with venv." >&2; exit 1; }
+    [ -x .venv/bin/python ] || python3 -m venv .venv
+    .venv/bin/python -m pip install -r requirements.txt
 fi
-if [ ! -x .venv/bin/python ]; then
-    uv venv .venv --python 3.14
-fi
-uv pip install --python .venv/bin/python -r requirements.txt
 npm ci --ignore-scripts --no-fund --no-audit
-echo 'Run .venv/bin/python -B application_server.py to open Orbit.'
+touch .venv/.orbit-installed
+if [ -n "$guide" ]; then
+    target=AI_Master_Combined_Sequential_Guide.pdf
+    [ "$guide" != --study ] || guide="$target"
+    .venv/bin/python - "$guide" "$target" <<'PY'
+from pathlib import Path
+from hashlib import file_digest
+import sys
+guide, target = map(Path, sys.argv[1:])
+if not guide.is_file():
+    sys.exit("Run git lfs pull or pass the full PDF to ./setup.sh.")
+with guide.open("rb") as file:
+    if file_digest(file, "sha256").hexdigest() != "b912e2157799e6abf80b64f3c13fa5510038b2a7482e083a87c8e780af1e8809":
+        sys.exit("Expected the complete course PDF. Run git lfs pull for the original edition.")
+if not target.exists() and not target.is_symlink():
+    target.symlink_to(guide.resolve())
+elif not guide.samefile(target):
+    sys.exit("A different file exists at the guide path. Keep it or move it before linking a new PDF.")
+PY
+    if [ ! -f "$HOME/.local/share/interview-dashboard/guide.sqlite3" ]; then
+        tesseract --list-langs 2>/dev/null | grep -qx eng || { echo 'Install Tesseract with English data to index the guide.' >&2; exit 1; }
+        .venv/bin/python -B guide_index.py
+    fi
+fi
+echo 'Start Orbit with ./start.sh'

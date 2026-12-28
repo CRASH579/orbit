@@ -129,8 +129,8 @@ export function missionRow(lesson, current, cleared = false) {
 export function targets(counts, goals) {
   return [['Applications', counts.applications, goals.applications], ['Cold emails', counts.cold, goals.cold]].map(([label, value, goal]) =>
     `<div class="target"><div class="line"><span>${label}</span>
-      <span>${value >= goal ? icon('check-circle') : ''}<b>${value}</b> / ${goal}</span></div>
-      ${meter(value, goal, label)}</div>`).join('');
+      <span>${goal && value >= goal ? icon('check-circle') : ''}<b>${value}</b> / ${goal}</span></div>
+      ${goal?meter(value, goal, label):''}</div>`).join('');
 }
 
 export function bindForm(form, callback) {

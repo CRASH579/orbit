@@ -247,7 +247,8 @@ def import_replies(db, body, day, messages):
             elif key and ("replied" in text or "requested a résumé" in text):
                 contact = EMAIL.search(detail)
                 recipient = contact.group() if contact else ""
-                event(db, key, next(dates_in(text, day), day), "Replied", text.partition("Utkarsh’s reply")[0].strip(),
+                received = re.split(r"\b[A-Z][\w-]*[’']s reply\b",text,maxsplit=1)[0].strip()
+                event(db, key, next(dates_in(text, day), day), "Replied", received,
                       posted[0] if posted else "", recipient)
                 if company in messages:
                     address, subject, copy = messages[company]
@@ -273,7 +274,8 @@ def dated_notes(db, contents, day):
                 event(db, job, next(dates_in(receipt[2], day)), "Applied", plain(line[2:]))
 
 def archive_writing(db, heading, body):
-    drafts = re.findall(r"^\*\*([^*\n]+)\*\*([^\n]*)\n+\*\*Subject\*\* · ([^\n]+)\n+(.*?^Utkarsh Jain[ \t]*$)", body, re.M|re.S)
+    signature = r"^[^\W\d_][\w.'’-]*(?: [^\W\d_][\w.'’-]*){1,4}[ \t]*(?=\n\s*\n|\s*\Z)"
+    drafts = re.findall(r"^\*\*([^*\n]+)\*\*([^\n]*)\n+\*\*Subject\*\* · ([^\n]+)\n+(.*?"+signature+r")",body,re.M|re.S)
     for label, context, subject, copy in drafts:
         candidates = []
         for row in db.execute("SELECT id,company,title FROM jobs WHERE purpose='Application'"):

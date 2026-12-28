@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from datetime import date, timedelta
 from http.client import HTTPConnection
 import json
 import os
@@ -47,8 +48,13 @@ def queue(refresh, limit):
         if job.get("owner") or (job["stage"]=="Form started" and not job["blocked"] and not job["pause"]):
             step = "Verify submission" if job.get("pending") else job.get("owner") or "Review saved form"
             print(step,"·",job["company"],"·",job["title"],"·",job["id"])
+    if feed.get("source")=="saved":
+        print("Showing saved listings only. Run queue --refresh to check live openings.")
+        return
     if not slots:
         return
+    age = state["preferences"]["age"]
+    earliest = (date.fromisoformat(state["date"])-timedelta(days=age-1)).isoformat() if age else ""
     excluded = {j["company"].casefold() for j in state["jobs"] if j["owner"] or j["stage"]=="Form started"
                 or j["delivery"]=="Check delivery" or j.get("holdReason") in ("Human verification","Sign-in","Site limit","No AI assistance")}
     seen = set()
@@ -58,14 +64,14 @@ def queue(refresh, limit):
             if (employer in excluded or employer in seen or row["discovery"] or row["contacted"] or row["pause"]
                     or row["sourcePaused"] or row["needsDetails"] or row["below"] or row["stretch"]
                     or not (row["priority"] or row["ai"] or row["level"] or row["skills"])
-                    or row["checked"][:10]!=state["date"]):
+                    or row["checked"][:10]!=state["date"] or age and not earliest<=row["posted"]<=state["date"]):
                 continue
             seen.add(employer)
             print("\n"+row["company"],"·",row["title"],"·",row["location"])
             print(("Verify specific experience · " if row["checkTenure"] else "")+
                   (row["requirement"] or "Review the experience requirement on the employer’s site."))
             if row["skills"]:
-                print("Résumé overlap ·",", ".join(row["skills"]))
+                print("Matching skills ·",", ".join(row["skills"]))
             print(row["url"])
             if len(seen)>=min(slots,limit):
                 return

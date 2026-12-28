@@ -31,7 +31,7 @@ def memory():
     return db
 
 
-@unittest.skipUnless(INDEX.is_file(), "Build the local guide index first")
+@unittest.skipUnless(server.guide_ready(INDEX), "Install the optional study guide first")
 class StudyTests(unittest.TestCase):
     def setUp(self):
         self.db = memory()
@@ -291,7 +291,6 @@ Practice for [HackerRank]({posting})
                     composer.write("tab",{})
                 act.assert_not_called()
 
-    @unittest.skipUnless(INDEX.exists(),"Build the guide index first")
     def test_gmail_reservation_release_and_recorded_proof(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
@@ -546,7 +545,7 @@ Practice for [HackerRank]({posting})
 **Subject** · Engineer
 Hi Perform Digital team,
 Sample message for the import test.
-Utkarsh Jain
+Priya Shah
 
 ## 14 December 2026 job search
 ### Previous employer replies and corrections
@@ -572,10 +571,16 @@ Codevibe publishes ₹5–8 LPA. [Range](https://example.org/codevibe)
             history += f"| Team {i} · Engineer | Remote | [Posting](https://example.org/team/{i}) | {status} |\n"
         self.check_replay(self.db, history)
         if jobs.TRACKER.is_file():
-            # Also replay the local snapshot when available, in a separate empty database.
+            # A new account can have an empty tracker or a different application history.
             original = memory()
             self.addCleanup(original.close)
-            self.check_replay(original, jobs.TRACKER.read_text().split("## 15 December 2026 job search")[0])
+            contents = jobs.TRACKER.read_text()
+            tracker.ingest(original, contents)
+            before = jobs.pipeline(original)
+            tracker.ingest(original, contents)
+            after = jobs.pipeline(original)
+            for key in ("jobs","events","receipts"):
+                self.assertEqual(len(before[key]),len(after[key]))
 
     def check_replay(self, db, history):
         tracker.ingest(db,history)

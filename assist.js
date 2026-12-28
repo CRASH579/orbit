@@ -15,7 +15,9 @@ const scroll=$('.assist-scroll');
 const narrow=matchMedia('(max-width: 919px)');
 let providers=[],threads=[],turns=[],attachment=null,request=null,loading=false;
 let videoMode=null;
+let preferred='', draftTarget=null;
 const active=()=>providers.find(p=>p.id===provider.value);
+const defaultProvider=()=>preferred || providers.find(p=>p.status==='ready')?.id || providers[0]?.id;
 const needsVideos=()=>videoMode ?? /\b(?:youtube|yt)\b|\b(?:find|share|show|suggest|recommend|send|get)\b.*\bvideos?\b/i.test(question.value);
 const tool=(id,label,name)=>`<button type="button" class="icon-btn" data-${id} aria-label="${label}" title="${label}">${icon(name)}</button>`;
 const clipUrl=data=>'/api/clip?page='+data.page+'&box='+data.box.join(',');
@@ -126,8 +128,8 @@ function videoCard(item) {
   return `<article class="chat-video">
     ${external(item.url,item.title,'video-title')}
     <span class="meta">${esc([item.channel,time].filter(Boolean).join(' · '))}</span>
-    <button type="button" class="text-link" data-save="${esc(item.url)}" ${item.saved?'disabled':''}>
-    ${item.saved?icon('check')+' Saved':icon('plus')+' Save to Library'}</button></article>`;
+    ${document.querySelector('nav').hidden?'':`<button type="button" class="text-link" data-save="${esc(item.url)}" ${item.saved?'disabled':''}>
+    ${item.saved?icon('check')+' Saved':icon('plus')+' Save to Library'}</button>`}</article>`;
 }
 
 function userMessage(turn) {
@@ -140,6 +142,7 @@ function entry(turn) {
       ${turn.search?`<div class="video-list">${turn.videos.map(videoCard).join('')}
         ${external(turn.search,'Search YouTube for “'+turn.query+'”','video-search')}</div>`:''}
       ${formatAnswer(turn.answer)}
+      ${draftTarget?.isConnected?`<button data-use-answer="${esc(turn.id)}">Use as message</button>`:''}
     </div></article>`;
 }
 
@@ -176,6 +179,7 @@ function fresh(keepDraft=false) {
   turns=[];
   error.hidden=true;
   if (!keepDraft) {
+    draftTarget=null;
     question.value='';
     videoMode=null;
     pin(null);
@@ -193,10 +197,9 @@ async function refresh() {
     threads=state.threads;
     const prior=provider.value;
     providers=state.providers;
-    const preferred=localStorage.getItem('orbit-provider');
+    preferred=state.preferred;
     provider.innerHTML=providers.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('');
-    provider.value=prior && providers.some(p=>p.id===prior) ? prior :
-      (providers.find(p=>p.id===preferred && p.status==='ready') || providers.find(p=>p.status==='ready') || providers[0]).id;
+    provider.value=providers.some(p=>p.id===prior)?prior:defaultProvider();
     connection();
   } catch (e) {fail(e);}
   finally {loading=false;updateControls();}
@@ -220,11 +223,29 @@ async function openChat(data) {
 }
 
 const getSelection=installSelections(openChat);
-export function rehearse(context, prompt) {
-  if (request || loading) return fail(new Error('Finish the current request before starting a mock interview.'));
-  if ((question.value.trim() || attachment) && !confirm('Replace the unsent chat draft with this interview question?')) return;
+function newChat() {
   fresh();
+  if (providers.length) {
+    provider.value=defaultProvider();
+    connection();
+    updateControls();
+  }
+}
+window.addEventListener('orbit-settings',event=>{
+  preferred=event.detail.provider;
+  if (!turns.length && !request && !loading) {
+    provider.replaceChildren();
+    providers=[];
+    if (drawer.open) refresh();
+  }
+});
+export function rehearse(context, prompt, target=null) {
+  if (request || loading) return openChat().then(()=>fail(new Error('Finish the current request first.')));
+  if ((question.value.trim() || attachment) && !confirm('Replace the unsent chat draft with this question?')) return;
+  newChat();
+  draftTarget=target;
   question.value=prompt;
+  videoMode=false;
   openChat({excerpt:context});
 }
 toggle.onmousedown=event=>event.preventDefault();
@@ -234,10 +255,9 @@ drawer.onclose=()=>{if (!drawer.open) toggle.setAttribute('aria-expanded','false
 drawer.oncancel=event=>{if (request) {event.preventDefault();drawer.close();}};
 narrow.onchange=()=>{if(drawer.open) openChat();};
 $('#assist-refresh').onclick=refresh;
-$('#assist-new').onclick=()=>{fresh();question.focus();};
+$('#assist-new').onclick=()=>{newChat();question.focus();};
 $('#assist-past').onclick=()=>showHistory(history.hidden);
 provider.onchange=()=>{
-  localStorage.setItem('orbit-provider',provider.value);
   connection();
   fresh(true);
 };
@@ -268,6 +288,18 @@ history.onclick=async event=>{
 };
 
 log.onclick=async event=>{
+  const use=event.target.closest('[data-use-answer]');
+  if (use) {
+    if (!draftTarget?.isConnected || !dialog.open) return fail(new Error('Reopen the email editor to use this message.'));
+    const answer=turns.find(t=>t.id===use.dataset.useAnswer).answer;
+    if (answer.length>draftTarget.maxLength) return fail(new Error('Ask for a shorter message first.'));
+    if (draftTarget.value.trim() && !confirm('Replace the current email message?')) return;
+    draftTarget.value=answer;
+    draftTarget.dispatchEvent(new Event('input',{bubbles:true}));
+    drawer.close();
+    draftTarget.focus();
+    return;
+  }
   const button=event.target.closest('[data-save]');
   if (!button) return;
   button.disabled=true;

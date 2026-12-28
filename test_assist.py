@@ -68,7 +68,7 @@ class ProviderTests(unittest.TestCase):
                 helper.run([],tmp,"codex")
 
 
-@unittest.skipUnless(INDEX.is_file(), "Build the local guide index first")
+@unittest.skipUnless(server.guide_ready(INDEX), "Install the optional study guide first")
 class ConversationTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

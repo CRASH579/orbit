@@ -43,7 +43,8 @@ export function matchingOpenings(data,include,filters,order) {
 }
 
 function flags(row) {
-  return (row.priority?'<span class="stage">Top pick</span>':'')+
+  return (row.saved?`<span class="stage">Last seen ${dateLabel(row.checked)}</span>`:'')+
+    (row.priority?'<span class="stage">Top pick</span>':'')+
     (row.sourcePaused?'<span class="stage attention">Cached · board paused</span>':'')+
     (row.discovery?'<span class="stage">Verify employer link</span>':'')+
     (row.below?'<span class="stage attention">Below target</span>':'')+
@@ -56,9 +57,10 @@ function flags(row) {
 
 function actions(row) {
   return `<button class="primary" data-save-role="${esc(row.posting)}">Shortlist</button>
+    <button data-fit="${esc(row.posting)}">Review fit</button>
     ${row.form?`<button data-form-check="${esc(row.posting)}">Check form</button>`:''}
     ${row.needsDetails && !row.sourcePaused && !row.pause?`<button data-requirements="${esc(row.posting)}">Check requirements</button>`:''}
-    ${external(row.url,row.discovery?'View on '+row.board:row.below||row.pause||row.sourcePaused?'Open posting':'View & apply','button')}`;
+    ${external(row.url,row.discovery?'View on '+row.board:row.saved||row.below||row.pause||row.sourcePaused?'Open posting':'View & apply','button')}`;
 }
 
 export function formQuestions(check) {
@@ -79,7 +81,7 @@ export function formQuestions(check) {
 
 function description(row) {
   return `${row.pause?`<p class="pay-warning">Paused · ${esc(row.pause)}</p>`:''}
-    ${row.skills?.length?`<section><h3>Also on your résumé</h3><p>${row.skills.map(esc).join(' · ')}</p></section>`:''}
+    ${row.skills?.length?`<section><h3>Matching skills</h3><p>${row.skills.map(esc).join(' · ')}</p></section>`:''}
     ${row.summary?`<section><h3>About the role</h3><p>${esc(row.summary)}</p></section>`:''}
     ${row.requirement?`<section><h3>Experience</h3><p>${esc(row.requirement)}</p></section>`:''}
     ${!row.summary && !row.requirement?'<p>Open the employer’s posting for the full description.</p>':''}`;
@@ -94,7 +96,7 @@ export function openingDetail(row) {
         <summary>${esc(item.location)}${item.posted?' · '+dateLabel(item.posted):''}</summary>
         <div class="stack"><div class="inline">${salary(item)} ${flags(item)}</div>${description(item)}
         <div class="inline">${actions(item)}</div></div></details>`).join('')}</section>`:''}
-      <p class="meta">Checked ${dateLabel(row.checked)} on ${esc(new URL(row.url).hostname)}</p>
+      <p class="meta">${row.saved?'Saved listing · Verify availability on ':`Checked ${dateLabel(row.checked)} on `}${esc(new URL(row.url).hostname)}</p>
     </div>`;
 }
 
@@ -102,7 +104,7 @@ export function feedStatus(feeds) {
   const live=feeds.filter(s=>s.available && !s.reason);
   const latest=live.map(s=>s.checked).sort().at(-1);
   return `<p>${live.length} of ${feeds.length} boards reached${latest?' · '+dateLabel(latest):''}</p>
-    <p class="meta">Top picks are India roles posted in the last 90 days that list one to three years of general experience. Check any specialty requirements separately.</p>
+    <p class="meta">Top picks are recent India roles within your experience and pay settings. Check specialty requirements separately.</p>
     ${feeds.filter(f=>f.reason).map(f=>`<p class="meta">${esc(f.board)} · ${esc(f.reason)} · retry after ${dateLabel(f.retry_at)} ${esc(f.retry_at.slice(11,16))} IST</p>`).join('')}
     <div class="sources">${feeds.map(f=>`<span>${esc(f.board)} · ${f.reason?'paused':f.available?f.found:f.checked?'unavailable':'next refresh'}</span>`).join('')}</div>`;
 }

@@ -7,9 +7,25 @@ const {join} = require('node:path');
 const {test} = require('node:test');
 const {chromium} = require('playwright');
 
-test('Find, track, draft and review outcomes in Orbit Jobs', async t=>{
+async function workspace(t,seed) {
   const folder=mkdtempSync(join(tmpdir(),'orbit-jobs-'));
-  const app=spawn('.venv/bin/python',['-B','-c',`
+  const app=spawn('.venv/bin/python',['-B','-c',seed,folder],{stdio:['ignore','pipe','inherit']});
+  t.after(()=>{app.kill();rmSync(folder,{recursive:true,force:true});});
+  const port=await new Promise((resolve,reject)=>{
+    app.stdout.once('data',buffer=>resolve(Number(buffer)));
+    app.once('error',reject);
+    app.once('exit',()=>reject(new Error('Orbit could not start')));
+  });
+  const host='http://127.0.0.1:'+port;
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(4000);
+  return {host,page};
+}
+
+test('Find, track, draft and review outcomes in Orbit Jobs', async t=>{
+  const {host,page}=await workspace(t,`
 from pathlib import Path
 import sys
 from application_server import make_server, openings, candidate, employers
@@ -55,18 +71,7 @@ with make_server(0, folder, tracker=tracker) as server:
                         '3 years of experience','Build cloud tools',None,None))
     print(server.server_port, flush=True)
     server.serve_forever()
-`,folder],{stdio:['ignore','pipe','inherit']});
-  t.after(()=>{app.kill();rmSync(folder,{recursive:true,force:true});});
-  const port=await new Promise((resolve,reject)=>{
-    app.stdout.once('data',buffer=>resolve(Number(buffer)));
-    app.once('error',reject);
-    app.once('exit',()=>reject(new Error('Orbit could not start')));
-  });
-  const host='http://127.0.0.1:'+port;
-  const browser=await chromium.launch();
-  t.after(()=>browser.close());
-  const page=await browser.newPage();
-  page.setDefaultTimeout(4000);
+`);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',route=>{
@@ -210,7 +215,7 @@ with make_server(0, folder, tracker=tracker) as server:
   await fill('subject','Model evaluation');
   await fill('body','I build evaluation tools for speech systems.');
   await click('#draft-form [name=verified]');
-  await click('#draft-form button');
+  await click('#draft-form button.primary');
   await click('#single-preview');
   assert.match(await page.locator('#dialog').innerText(),/evaluation tools/);
   await click('#back-preview');
@@ -238,6 +243,127 @@ with make_server(0, folder, tracker=tracker) as server:
   assert.equal(await page.inputValue('#job-search'),'novalantis speech');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollHeight),568);
+  assert.deepEqual(errors,[]);
+});
+
+test('New installation searches saved listings, connects each client and reviews a draft',async t=>{
+  const {host,page}=await workspace(t,`
+import json,sys
+from pathlib import Path
+from application_server import make_server, assist, openings
+from study import today
+root = Path(sys.argv[1])
+with make_server(0,root,index=None,tracker=root/"tracker.md") as app:
+    assist.providers = lambda: [dict(id=k,name=v,login=assist.LOGINS[k],status="ready") for k,v in assist.NAMES.items()]
+    assist.executable = lambda key:key
+    def reply(command,folder,provider,prompt):
+        assert command[0]==provider
+        current = json.loads(prompt)["current"]
+        assert "Zscaler" in current["excerpt"] and "@" not in current["excerpt"]
+        result = dict(answer="Review the API position at Zscaler.",video_query="")
+        return json.dumps(dict(structured_output=result) if provider=="claude" else result)
+    app.assistant.run = reply
+    openings.BOARDS = {"greenhouse":["zscaler"]}
+    openings.read = lambda url: dict(jobs=[dict(title="Software Engineer II",company_name="Zscaler",
+        location=dict(name="Bengaluru, India"),first_published=today().isoformat(),id=5267221007,
+        absolute_url="https://job-boards.greenhouse.io/zscaler/jobs/5267221007",
+        content="4 years of software development experience. Build Python services and APIs.")])
+    print(app.server_port,flush=True)
+    app.serve_forever()
+`);
+  const errors=[], requests=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/*',route=>{
+    const req=route.request();
+    const path=new URL(req.url()).pathname;
+    if (!req.url().startsWith(host+'/') || req.method()==='POST' &&
+        !['/api/settings','/api/assist','/api/openings'].includes(path)) {
+      errors.push('Unexpected request '+path);
+      return route.abort();
+    }
+    if (req.method()==='POST') requests.push(req.postDataJSON());
+    return route.continue();
+  });
+  const click=selector=>page.locator(selector).first().click();
+  const wait=selector=>page.locator(selector).first().waitFor();
+  const choose=(name,value)=>page.selectOption('#dialog [name='+name+']',value);
+  const save=async()=>{
+    await click('#dialog .primary');
+    await wait('.job-row');
+    await page.locator('#dialog').waitFor({state:'hidden'});
+  };
+  await page.goto(host);
+  await wait('.job-row');
+  assert.equal(await page.isVisible('nav'),false);
+  assert.equal(await page.inputValue('#feed-filters [name=source]'),'saved');
+  assert.equal(await page.isDisabled('[name=focus] [value=priority]'),true);
+  assert.equal(await page.innerText('[data-view=tracker] small'),'0');
+  assert.deepEqual(requests,[]);
+  await page.setViewportSize({width:320,height:568});
+  await click('#settings');
+  await wait('#connections');
+  assert.equal(await page.locator('#dialog').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  assert.equal(await page.locator('.settings-fields').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await choose('provider','claude');
+  await choose('scope','remote');
+  await page.fill('#dialog [name=skills]','Python, Python');
+  await page.fill('#dialog [name=years]','4');
+  await click('#dialog [name=startTracker]');
+  await save();
+  await page.reload();
+  await wait('.job-row');
+  assert.equal(await page.inputValue('[name=scope]'),'remote');
+  assert.equal(await page.isVisible('#warning'),false);
+  await page.setViewportSize({width:1240,height:870});
+  await click('#settings');
+  await wait('#connections');
+  assert.equal(await page.inputValue('#dialog [name=provider]'),'claude');
+  assert.equal(await page.inputValue('#dialog [name=skills]'),'Python');
+  assert.equal(await page.locator('#dialog [name=startTracker]').count(),0);
+  await choose('scope','india');
+  await save();
+  await click('#sync-jobs');
+  await page.locator('.role-head').filter({hasText:'Zscaler'}).waitFor();
+  assert.equal(await page.inputValue('#feed-filters [name=source]'),'live');
+  assert.equal(await page.isDisabled('[name=focus] [value=priority]'),false);
+  assert.match(await page.innerText('#job-reader'),/Matching skills\s+Python/);
+  await click('[data-fit]');
+  await wait('#assist-send:enabled');
+  assert.equal(await page.inputValue('#provider'),'claude');
+  assert.equal(requests.filter(r=>r.action==='ask').length,0);
+  await click('#assist-send');
+  await wait('.answered');
+  assert.match(await page.innerText('.answered'),/Review the API position/);
+  await click('#assist-close');
+  await click('[data-save-role]');
+  await click('#draft-email');
+  await page.fill('#draft-form [name=recipient]','private@example.org');
+  await click('#draft-form [name=verified]');
+  await click('#suggest-email');
+  await page.selectOption('#provider','codex');
+  await click('#assist-send');
+  await click('[data-use-answer]');
+  assert.equal(await page.inputValue('#mail-body'),'Review the API position at Zscaler.');
+  assert.equal(await page.isChecked('#draft-form [name=verified]'),false);
+  assert.equal(await page.inputValue('#draft-form [name=recipient]'),'private@example.org');
+  const asks=requests.filter(r=>r.action==='ask');
+  assert.deepEqual(asks.map(r=>r.provider),['claude','codex']);
+  assert.equal(asks.some(r=>r.thread || JSON.stringify(r).includes('private@example.org')),false);
+  await page.keyboard.press('Escape');
+  await click('[data-view=openings]');
+  await click('#more-filters');
+  await page.selectOption('#feed-filters [name=source]','saved');
+  await wait('[data-save-role]');
+  await click('[data-save-role]');
+  await wait('#draft-email');
+  await click('[data-view=openings]');
+  await wait('#feed-filters [name=source]:enabled');
+  assert.equal(await page.inputValue('#feed-filters [name=source]'),'saved');
+  await wait('.job-row');
+  await click('[data-fit]');
+  await wait('#assist-send:enabled');
+  assert.equal(await page.inputValue('#provider'),'claude');
+  await click('#assist-close');
   assert.deepEqual(errors,[]);
 });
 

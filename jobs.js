@@ -2,6 +2,7 @@ import {
   api, main, dialog, modal, toast, icon, bindForm, dateLabel, escapeText as esc, external, errorMessage
 } from './ui.js';
 import {rehearse} from './assist.js';
+import {regions, ages} from './settings.js';
 import {roleHeader, matchingOpenings, openingDetail, feedStatus, formQuestions} from './openings.js';
 
 function payFields(job = {}) {
@@ -153,7 +154,7 @@ function overview(job, data, receipts, events) {
       ${external('https://mail.google.com/mail/#search/'+encodeURIComponent('in:drafts to:'+job.recipient),'Find draft')}
       ${external('https://mail.google.com/mail/#search/'+encodeURIComponent('in:sent to:'+job.recipient),'Check Sent')}
       <button id="discarded" type="button">Return unsent draft to editing</button></div>`:''}
-    ${job.ctc?`<p>₹${job.ctc} LPA · ${Math.round(100*(job.ctc/data.campaign.currentPay-1))}% change from ₹${data.campaign.currentPay} LPA</p>`:''}
+    ${job.ctc?`<p>₹${job.ctc} LPA${data.campaign.currentPay?` · ${Math.round(100*(job.ctc/data.campaign.currentPay-1))}% change from ₹${data.campaign.currentPay} LPA`:''}</p>`:''}
     ${job.note?`<section><h3>${job.purpose==='Cold email'?'Outreach notes':'Role notes'}</h3><p class="pre">${esc(job.note)}</p></section>`:''}
     ${job.channel||receipts.length||job.contact?`<section><h3>${esc(job.channel||'Contact')}</h3>
       ${job.contact?`<p>${esc(job.contact)}</p>`:''}
@@ -180,7 +181,8 @@ function draftForm(job) {
   return `<form id="draft-form" class="stack">
     <label>Recipient<input type="email" name="recipient" maxlength="254" value="${esc(job.recipient || job.contact)}"></label>
     <label>Subject<input name="subject" maxlength="240" value="${esc(job.subject ?? (job.purpose==='Application'?'Application for '+job.title:''))}"></label>
-    <label>Message<textarea name="body" rows="10" maxlength="10000">${esc(job.body)}</textarea></label>
+    <div class="line"><label for="mail-body">Message</label><button type="button" class="text-link" id="suggest-email">Draft with assistant</button></div>
+    <textarea id="mail-body" name="body" rows="10" maxlength="10000">${esc(job.body)}</textarea>
     <label class="check"><input name="verified" type="checkbox" ${job.verified?'checked':''}>
       ${job.purpose==='Cold email'?'I verified this recruiting address and message.':'The employer accepts applications at this address and I reviewed the message.'}</label>
     <p role="alert" hidden></p><button class="primary">Save draft</button>
@@ -443,15 +445,14 @@ function workspace(data) {
         <button id="add-job"></button>
       </div>
       <div id="feed-filters" hidden>
-        <select name="scope" form="job-controls" aria-label="Search region">
-          <option value="india">India</option><option value="remote">Remote worldwide</option><option value="world">All countries</option></select>
-        <select name="age" form="job-controls" aria-label="Posting age"><option value="">Any date</option>
-          <option value="1">Today</option><option value="3">Past 3 days</option>
-          <option value="7">Past week</option><option value="30">Past month</option><option value="90">Past 90 days</option></select>
+        <select name="source" form="job-controls" aria-label="Listing source">
+          <option value="live">Latest scan</option><option value="saved">Saved listings</option></select>
+        <select name="scope" form="job-controls" aria-label="Search region">${regions}</select>
+        <select name="age" form="job-controls" aria-label="Posting age">${ages}</select>
         <label class="check"><input name="stretch" form="job-controls" type="checkbox"> Include stretch roles</label>
         <label class="check"><input name="fresh" form="job-controls" type="checkbox"> Hide employers contacted in the last 30 days</label>
       </div>
-      <form id="batch-form" class="inline" hidden><label>Batch limit<input name="limit" type="number" min="1" max="50" value="${data.targets.applications}" required></label>
+      <form id="batch-form" class="inline" hidden><label>Batch limit<input name="limit" type="number" min="1" max="50" value="${data.available.applications||data.available.cold||1}" required></label>
         <button id="batch-preview">Preview batch</button></form>
       <p role="alert" id="job-error" hidden></p>
       <div class="job-split">
@@ -478,6 +479,10 @@ export async function jobs(id, visible) {
   const $=selector=>hub.querySelector(selector);
   const controls=$('#job-controls');
   const filters=controls.elements;
+  filters.scope.value=data.preferences.scope;
+  filters.age.value=data.preferences.age || '';
+  filters.stretch.checked=data.preferences.stretch;
+  filters.fresh.checked=data.preferences.fresh;
   const search=$('#job-search');
   const stage=$('#job-filter');
   const area=$('#area-filter');
@@ -623,7 +628,7 @@ export async function jobs(id, visible) {
       return;
     }
     const total=matches.length;
-    const unit=browsing()?'opening':view==='cold'?'email':view==='actions'?'action':'role';
+    const unit=browsing()?(feed.source==='saved'?'saved listing':'opening'):view==='cold'?'email':view==='actions'?'action':'role';
     $('#job-total').textContent=`${total} ${unit}${total===1?'':'s'}`;
     const found=pick?matches.findIndex(row=>key(row)===pick):-1;
     if (found>=0) offset=Math.floor(found/size)*size;
@@ -699,21 +704,26 @@ export async function jobs(id, visible) {
     hub.classList.remove('reading-role');
     history.replaceState(null,'',listHash());
     redraw(pick||saved?.active,tab||saved?.section);
-    if (find && !loadingFeed && (!feed || feed.feeds.some(f=>!f.available))) loadFeed(false);
+    if (find && !loadingFeed && !feed) loadFeed(false,saved?filters.source.value:undefined);
   }
 
-  async function loadFeed(scan) {
+  async function loadFeed(scan,source=feed?.source) {
     if (loadingFeed) return;
     loadingFeed=sync.disabled=true;
     error.hidden=true;
     try {
-      filters.scope.disabled=true;
+      filters.scope.disabled=filters.source.disabled=true;
       const scope=filters.scope.value;
-      let next=scan?await api('openings',{action:'refresh',scope}):await api('openings?scope='+scope);
-      if (!scan && !next.feeds.some(f=>f.checked) && visible() && browsing()) next=await api('openings',{action:'refresh',scope});
+      const next=scan?await api('openings',{action:'refresh',scope}):
+        await api('openings?scope='+scope+(source?'&source='+source:''));
       if (!visible()) return;
       feed=next;
+      filters.source.value=feed.source;
+      const picks=filters.focus.querySelector('[value=priority]');
+      picks.disabled=feed.source==='saved' || feed.scope!=='india' || data.preferences.years===null;
+      if (picks.disabled && filters.focus.value==='priority') filters.focus.value='';
       if (browsing()) redraw(active);
+      if (feed.source==='saved') return;
       const live=feed.feeds.filter(f=>f.available && !f.reason).length;
       const status=`${live} of ${feed.feeds.length} boards reached.`;
       if (browsing() && live<feed.feeds.length) {
@@ -722,11 +732,16 @@ export async function jobs(id, visible) {
       } else if (scan) toast(status);
     } catch(e) {
       if (!visible() || !browsing()) return;
+      if (feed) {
+        filters.scope.value=feed.scope;
+        filters.source.value=feed.source;
+        filterLabel();
+      }
       errorMessage(e,error);
       if (!feed) $('#job-total').textContent='Refresh to retry.';
     } finally {
       loadingFeed=false;
-      filters.scope.disabled=false;
+      filters.scope.disabled=filters.source.disabled=false;
       if (browsing()) sync.disabled=false;
     }
   }
@@ -860,7 +875,7 @@ export async function jobs(id, visible) {
         ${job.holdReason && job.holdReason!=='Review details'?`<p class="pay-warning">${job.stop?'':'From notes · '}${esc(job.holdReason)}</p>`:''}
         ${job.pause?`<p class="pay-warning">Paused · ${esc(job.pause)}</p>`:''}
         ${job.priorContact && !job.blocked?'<p class="pay-warning">This inbox has prior outreach. Review the earlier thread before contacting the team.</p>':''}
-        ${job.payHold && !job.blocked?`<div class="pay-warning"><p>The published ceiling of ₹${job.max_pay} LPA falls below your ₹16 LPA target. This role is held out of batches.</p>
+        ${job.payHold && !job.blocked?`<div class="pay-warning"><p>The published ceiling of ₹${job.max_pay} LPA falls below your ₹${job.payFloor} LPA target. This role is held out of batches.</p>
           <button id="review-pay">Include despite lower pay</button></div>`:''}
         ${section==='Message' && ['Check delivery','Failed'].includes(job.delivery)?`<p class="pay-warning">${esc(events.find(e=>e.stage===job.delivery)?.detail || job.delivery)}</p>`:''}
         ${content}
@@ -902,6 +917,10 @@ export async function jobs(id, visible) {
       const form=modal((cold?'Cold email':'Application email')+' · '+job.company,
         `<div class="line draft-source"><strong>${esc(job.title)}</strong>${external(job.url,'Source')}</div>${draftForm(job)}`,'job-dialog').querySelector('form');
       const verified=form.elements.verified;
+      form.querySelector('#suggest-email').onclick=()=>rehearse(
+        [job.company,job.title,job.location].filter(Boolean).join(' · '),
+        `Write a brief ${cold?'cold introduction':'application email'} for this role. Give only the plain-text message body. Leave placeholders for missing candidate facts, links and signature. Do not claim an attachment.`,
+        form.elements.body);
       form.oninput=e=>{if(e.target!==verified) verified.checked=false;};
       bindForm(form,fields=>save('draft',{...fields,verified:!!fields.verified},'Draft saved.','Draft'));
     };
@@ -992,16 +1011,19 @@ export async function jobs(id, visible) {
     } catch(e) {errorMessage(e,error);}
     finally {if (!browsing()) sync.disabled=false;}
   };
-  function applyFilters() {
-    offset=0;
+  function filterLabel() {
     const count=Number(!!filters.age.value)+Number(filters.stretch.checked)+Number(filters.fresh.checked)+Number(filters.scope.value!=='india');
     $('#more-filters').innerHTML=icon('funnel-simple')+'<span>Filters</span>'+(count?' ('+count+')':'');
-    if (browsing() && feed && feed.scope!==filters.scope.value && !loadingFeed) {
-      if (filters.scope.value!=='india' && filters.focus.value==='priority') filters.focus.value='';
-      return loadFeed(false);
+  }
+  function applyFilters() {
+    offset=0;
+    filterLabel();
+    if (browsing() && feed && (feed.scope!==filters.scope.value || feed.source!==filters.source.value) && !loadingFeed) {
+      return loadFeed(false,filters.source.value);
     }
     redraw();
   }
+  filterLabel();
   controls.onsubmit=e=>e.preventDefault();
   search.oninput=filters.focus.onchange=area.onchange=stage.onchange=applyFilters;
   $('#feed-filters').onchange=sort.onchange=applyFilters;
@@ -1011,7 +1033,10 @@ export async function jobs(id, visible) {
   };
   list.onclick=e=>{
     if (e.target.closest('#clear-jobs')) {
-      if (browsing()) controls.reset();
+      if (browsing()) {
+        controls.reset();
+        filters.source.value=feed?.source||'live';
+      }
       else search.value=stage.value=area.value='';
       applyFilters();
       search.focus();
@@ -1028,6 +1053,14 @@ export async function jobs(id, visible) {
     list.firstElementChild.focus({preventScroll:true});
   };
   reader.onclick=async event=>{
+    const fit=event.target.closest('[data-fit]');
+    if (fit) {
+      const group=matches.find(row=>row.posting===active);
+      const row=[group,...group.alternatives].find(r=>r.posting===fit.dataset.fit);
+      return rehearse([[row.company,row.title,row.location].join(' · '),row.summary,row.requirement,
+        row.skills.length?'Matching keywords only: '+row.skills.join(', '):''].filter(Boolean).join('\n'),
+        'Compare the posting with the evidence supplied. List likely matches, missing qualifications and the most important question to verify before applying. Do not assume that keyword matches establish experience.');
+    }
     const check=event.target.closest('[data-form-check],[data-requirements]');
     if (check) {
       const label=check.textContent;
@@ -1054,7 +1087,7 @@ export async function jobs(id, visible) {
     if (!button) return;
     button.disabled=true;
     try {
-      const saved=await api('openings',{action:'shortlist',posting:button.dataset.saveRole});
+      const saved=await api('openings',{action:'shortlist',posting:button.dataset.saveRole,source:feed.source});
       await refresh(saved.id);
       toast('Saved to applications.');
     } catch(e) {button.disabled=false;errorMessage(e,error);}
