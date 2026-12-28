@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS people(
     source TEXT, opening TEXT, route TEXT, address TEXT COLLATE NOCASE, years REAL,
     evidence TEXT, question TEXT, confirmed TEXT, checked TEXT, existing INTEGER DEFAULT 0, version INTEGER DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS lead_drafts(job TEXT PRIMARY KEY,person TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS daily_limits(day TEXT PRIMARY KEY, applications INTEGER, cold INTEGER);
 CREATE TABLE IF NOT EXISTS jobs(
     id TEXT PRIMARY KEY, posting TEXT, company TEXT, title TEXT, location TEXT, url TEXT, purpose TEXT,
@@ -403,6 +404,10 @@ def job_card(row,warm):
     job = dict(row)
     if job["purpose"]=="Cold email" and not job["pause"] and company_key(job["company"]) in warm:
         job["pause"] = "Use the existing conversation. See Find people."
+    if job["lead"] and not job["blocked"] and not job["pause"]:
+        current = today()
+        if not (current-timedelta(days=29)).isoformat() <= job["invited"] <= current.isoformat():
+            job["pause"] = "The invitation changed or expired. Review the source in Find people."
     job["payHold"] = held_for_pay(job)
     job["discovery"] = lead_site(job["url"])
     # Group older notes for review only. Never turn an inferred label into an employer pause or an answer.
@@ -416,6 +421,11 @@ def job_card(row,warm):
 
 
 JOB_QUERY = """SELECT j.*,d.recipient,d.subject,d.body,d.verified,o.ctc,p.owner,p.claimed,p.pending,
+               l.person AS lead,
+               CASE WHEN h.route='Email invited' AND h.address=j.contact COLLATE NOCASE AND h.source=j.url
+                         AND h.company=j.company AND h.title=j.title AND h.location=j.location AND h.question=''
+                         AND coalesce(h.years,0)<=coalesce((SELECT years FROM preferences),70)
+                    THEN h.confirmed ELSE '' END AS invited,
                (SELECT floor FROM preferences) AS payFloor,
                (SELECT reason FROM employer_pauses h WHERE h.company=j.company) AS pause,
                (SELECT s.reason FROM job_events e LEFT JOIN form_stops s ON e.id=s.event_id
@@ -435,7 +445,8 @@ JOB_QUERY = """SELECT j.*,d.recipient,d.subject,d.body,d.verified,o.ctc,p.owner,
                   WHERE e.job=j.id AND e.stage=j.stage
                   ORDER BY e.day DESC,e.rowid DESC LIMIT 1) AS last_detail
                FROM jobs j LEFT JOIN drafts d ON j.id=d.job LEFT JOIN offers o ON o.job=j.id
-               LEFT JOIN portal_claims p ON p.job=j.id"""
+               LEFT JOIN portal_claims p ON p.job=j.id LEFT JOIN lead_drafts l ON l.job=j.id
+               LEFT JOIN people h ON h.id=l.person"""
 
 
 def card(db, job_id):
@@ -773,6 +784,8 @@ def save_job(db, data):
             raise ValueError("This role has a hold or a previous attempt. Check the history.")
         draft = {key: text_field(data.get(key, "")).strip() for key in ("recipient", "subject", "body")}
         verified = data.get("verified") is True
+        if job["lead"] and draft["recipient"].casefold()!=job["contact"].casefold():
+            raise ValueError("Use the address from the verified invitation.")
         if verified:
             checked_draft(dict(**draft, url=job["url"], verified=True))
         elif not any(draft.values()):

@@ -433,6 +433,8 @@ with make_server(0,root,index=None,tracker=tracker) as server:
   await page.click('[data-write]');
   await page.waitForSelector('#draft-form');
   assert.equal(await page.inputValue('#draft-form [name=recipient]'),'hiring@example.org');
+  assert.ok(await page.locator('#draft-form [name=recipient]').getAttribute('readonly')!==null);
+  assert.match(await page.innerText('#draft-form'),/Platform hiring team/);
   assert.equal(await page.isChecked('#draft-form [name=verified]'),false);
   await page.keyboard.press('Escape');
   await page.setViewportSize({width:1280,height:800});
@@ -444,6 +446,15 @@ with make_server(0,root,index=None,tracker=tracker) as server:
   assert.equal(state.counts.cold,0);
   assert.equal(state.jobs.length,1);
   assert.deepEqual(actions,['save','save','draft']);
+  await page.click('[data-edit]');
+  await field('route').selectOption({label:'Apply online'});
+  await field('evidence').fill('Applications through the careers page only.');
+  await page.click('#lead-form .primary');
+  await page.waitForSelector('[data-edit]');
+  await page.click('#dialog [data-close]');
+  assert.equal(await page.locator('#draft-email').count(),0);
+  assert.match(await page.innerText('#job-reader'),/invitation changed or expired/);
+  await page.click('#people');
   await page.click('#new-person');
   for (const [key,value] of Object.entries({name:'Engineering team',company:'Zendesk',title:'Backend Engineer',
     location:'India',source:'https://www.zendesk.com/jobs',evidence:'DM the team to ask about Python roles.'}))
@@ -454,7 +465,7 @@ with make_server(0,root,index=None,tracker=tracker) as server:
   await page.click('[data-intro]');
   await page.waitForSelector('#assistant[open]');
   assert.match(await page.inputValue('#assist-question'),/private message/);
-  assert.deepEqual(actions,['save','save','draft','save']);
+  assert.deepEqual(actions,['save','save','draft','save','save']);
   assert.deepEqual(errors,[]);
 });
 

@@ -69,7 +69,7 @@ function team(t,i) {
     <button class="text-link" data-team="${i}">Add person</button></div></article>`;
 }
 
-export async function findPeople(openDraft,from=null,selected='') {
+export async function findPeople(openDraft,refresh,from=null,selected='') {
   const root=modal('Find people','<p role="status">Checking hiring sources and contact history…</p>','wide hiring');
   const loading=root.querySelector('.modal-body > p');
   let data;
@@ -110,7 +110,10 @@ export async function findPeople(openDraft,from=null,selected='') {
   }
   search.oninput=view.onchange=segment.onchange=draw;
   draw();
-  const back=id=>findPeople(openDraft,from,id);
+  const back=async id=>{
+    if (id) await refresh();
+    if (root.open) await findPeople(openDraft,refresh,from,id);
+  };
   const add=t=>leadForm(data,t?{...t,opening:t.url,years:t.minimum||null,
     question:t.checkTenure?'Check the required years in this specialty.':'',
     source:t.invitation?t.url:'',evidence:t.invitation||''}:{company:search.value},back);

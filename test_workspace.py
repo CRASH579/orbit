@@ -281,6 +281,33 @@ class HiringResearch(unittest.TestCase):
         self.assertNotIn(person["address"],shown)
         self.assertFalse(jobs.pipeline(self.db)["jobs"])
 
+    def test_changed_or_expired_invitation_blocks_an_old_preview_without_erasing_work(self):
+        db = self.db
+        p = self.lead_for()
+        job = jobs.card(db,people.start_draft(db,p)["id"])
+        message = dict(action="draft",id=job["id"],version=job["version"],recipient=job["contact"],
+                       subject="Team engineering role",body="A question about the Python opening.",verified=True)
+        with self.assertRaisesRegex(ValueError,"verified invitation"):
+            jobs.save_job(db,dict(message,recipient="different@example.org"))
+        reviewed = jobs.save_job(db,message)
+        self.assertTrue(reviewed["ready"])
+        preview = dict(drafts=[dict(reviewed,verified=True)],limit=1)
+        self.assertEqual(len(jobs.prepare_batch(db,preview)),1)
+        with patch("jobs.today",return_value=today()+timedelta(days=30)):
+            with self.assertRaisesRegex(ValueError,"review"):
+                jobs.prepare_batch(db,preview)
+        edited = self.lead_for(id=p["id"],version=p["version"],route="Apply online",evidence="Use the portal only.")
+        after = jobs.card(db,job["id"])
+        self.assertFalse(after["ready"] or after["verified"])
+        self.assertEqual((after["stage"],after["body"]),("Drafting",message["body"]))
+        self.assertIn("invitation",after["pause"])
+        with self.assertRaisesRegex(ValueError,"review"):
+            jobs.prepare_batch(db,preview)
+        self.lead_for(id=p["id"],version=edited["version"])
+        restored = jobs.card(db,job["id"])
+        self.assertFalse(restored["pause"] or restored["ready"])
+        self.assertTrue(jobs.save_job(db,dict(message,version=restored["version"]))["ready"])
+
     def test_priority_employers_sort_within_status_and_do_not_override_stale_posts(self):
         self.lead_for()
         candidate = self.lead_for(name="Platform",company="Zendesk",route="DM invited",years=None,

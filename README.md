@@ -78,7 +78,7 @@ Open [Find people](http://127.0.0.1:8765/#jobs/people) from Jobs or a listing. S
 
 **Existing conversation** pauses new cold email to that employer. Other holds include draft or delivery history, a tracked link, recent contact, employer pauses and unmet experience minimums. Review **On hold** before trying another route.
 
-Only an explicit recruiting invitation with one published address can start a local cold email from this list. The role and recipient still need review. Application instructions stay separate, and a DM invitation opens a writing prompt only. Check your inbox and drafts before any outreach. Contact details, evidence and notes stay out of `listings.tsv`.
+Only an explicit recruiting invitation with one published address can start a local cold email from this list. Orbit links the recipient to the source. Changing the source clears draft approval and keeps the text. After 30 days, recheck the invitation before sending. Application instructions stay separate, and a DM invitation opens a writing prompt only. Check your inbox and drafts before any outreach. Contact details, evidence and notes stay out of `listings.tsv`.
 
 ## Daily portal workflow
 

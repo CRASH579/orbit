@@ -180,7 +180,8 @@ function editForm(job) {
 
 function draftForm(job) {
   return `<form id="draft-form" class="stack">
-    <label>Recipient<input type="email" name="recipient" maxlength="254" value="${esc(job.recipient || job.contact)}"></label>
+    ${job.lead?`<p class="meta">${esc(job.note)}</p>`:''}
+    <label>Recipient<input type="email" name="recipient" maxlength="254" ${job.lead?'readonly':''} value="${esc(job.recipient || job.contact)}"></label>
     <label>Subject<input name="subject" maxlength="240" value="${esc(job.subject ?? (job.purpose==='Application'?'Application for '+job.title:''))}"></label>
     <div class="line"><label for="mail-body">Message</label><button type="button" class="text-link" id="suggest-email">Draft with assistant</button></div>
     <textarea id="mail-body" name="body" rows="10" maxlength="10000">${esc(job.body)}</textarea>
@@ -971,7 +972,7 @@ export async function jobs(id, visible) {
     await refresh(id);
     if (visible()) $('#draft-email')?.click();
   }
-  $('#people').onclick=()=>findPeople(openColdDraft);
+  $('#people').onclick=()=>findPeople(openColdDraft,refresh);
   $('#add-job').onclick=()=>addJob(view==='cold',async saved=>{
     if (saved.purpose==='Cold email') return openColdDraft(saved.id);
     await refresh(saved.id);
@@ -1063,7 +1064,7 @@ export async function jobs(id, visible) {
     if (fit) {
       const group=matches.find(row=>row.posting===active);
       const row=[group,...group.alternatives].find(r=>r.posting===(fit.dataset.fit||fit.dataset.people));
-      if (fit.dataset.people) return findPeople(openColdDraft,row);
+      if (fit.dataset.people) return findPeople(openColdDraft,refresh,row);
       return rehearse([[row.company,row.title,row.location].join(' · '),row.summary,row.requirement,
         row.skills.length?'Matching keywords only: '+row.skills.join(', '):''].filter(Boolean).join('\n'),
         'Compare the posting with the evidence supplied. List likely matches, missing qualifications and the most important question to verify before applying. Do not assume that keyword matches establish experience.');

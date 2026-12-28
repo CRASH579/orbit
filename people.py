@@ -67,6 +67,13 @@ def save(db, data):
         if not db.execute(f"UPDATE people SET {fields},version=version+1 WHERE id=:id AND version=:version",
                           dict(info,version=data.get("version"))).rowcount:
             raise ValueError("The lead changed. Reopen it before saving.")
+        linked = db.execute("SELECT job FROM lead_drafts WHERE person=?",(key,)).fetchone()
+        if linked and not jobs.card(db,linked[0])["blocked"]:
+            # A reviewed message belongs to the invitation the writer saw. Keep its text for re-review.
+            db.execute("UPDATE drafts SET verified=0 WHERE job=?",(linked[0],))
+            db.execute("""UPDATE jobs SET version=version+1,note=?,
+                       stage=CASE WHEN stage='Ready to apply' THEN 'Drafting' ELSE stage END WHERE id=?""",
+                       (info["name"]+" · "+info["evidence"],linked[0]))
     elif not db.execute(f"INSERT OR IGNORE INTO people({','.join(info)}) VALUES({','.join(':'+k for k in info)})",info).rowcount:
         raise ValueError("Already saved. Update the original source.")
     return {"id":key}
@@ -101,6 +108,7 @@ def rank(db, state, prior, skills=()):
     terms = openings.skill_pattern(skills)
     preferred = {company_key(c) for c in prefs["companies"]}
     warm = set(state["conversations"])
+    linked = {j["lead"] for j in state["jobs"] if j["lead"]}
     since = (today()-timedelta(days=29)).isoformat()
     people = rows(db,"SELECT * FROM people ORDER BY confirmed DESC,company,name")
     for p in people:
@@ -112,6 +120,8 @@ def rank(db, state, prior, skills=()):
             hold = "Address already used or drafted"
         elif any(links.intersection(jobs.listing_keys(url)) for url in (p["source"],p["opening"]) if url):
             hold = "Source already tracked"
+        elif p["id"] in linked:
+            hold = "Check the linked email"
         years = p["years"]
         if years is not None and prefs["years"] is not None and years>prefs["years"]:
             hold = hold or f"Requires {years:g}+ years"
@@ -180,4 +190,5 @@ def start_draft(db, data):
         company=person["company"],title=person["title"],location=person["location"],
         note=person["name"]+" · "+person["evidence"]))
     db.execute("UPDATE jobs SET contact=? WHERE id=?",(person["address"],job["id"]))
+    db.execute("INSERT INTO lead_drafts VALUES(?,?)",(job["id"],person["id"]))
     return {"id":job["id"]}
